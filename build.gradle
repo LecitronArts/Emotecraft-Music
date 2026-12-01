@@ -6,6 +6,7 @@ version = '0.5.21'
 
 apply from: 'gradle/bundled-ffmpeg.gradle'
 apply from: 'gradle/bundled-node.gradle'
+apply from: 'gradle/bundled-netease.gradle'
 group = 'dev.emotecraftmusic'
 
 repositories {
@@ -123,3 +124,23 @@ tasks.register('stageStudioNanoVG', Sync) {
     into layout.buildDirectory.dir('studio-nanovg')
 }
 sourceSets.main.output.dir(tasks.named('stageStudioNanoVG'))
+
+tasks.register('searchHistorySmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.SearchHistorySmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn searchHistorySmoke }
+
+tasks.register('bundledNeteaseSmoke', JavaExec) {
+    dependsOn 'bundledModJar', testClasses
+    def release = tasks.named('bundledModJar', Zip)
+    classpath = files(release.flatMap { it.archiveFile }) + (sourceSets.test.runtimeClasspath - sourceSets.main.output)
+    mainClass = 'dev.emotecraftmusic.NeteaseSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    workingDir temporaryDir
+    setEnvironment(getEnvironment().findAll { key, value -> !key.equalsIgnoreCase('PATH') })
+    environment('PATH', new File(temporaryDir, 'no-system-tools').absolutePath)
+    if (providers.gradleProperty('neteaseLiveSmoke').isPresent()) args '--live'
+}

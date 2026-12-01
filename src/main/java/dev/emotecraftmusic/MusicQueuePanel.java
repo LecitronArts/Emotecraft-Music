@@ -30,6 +30,8 @@ final class MusicQueuePanel {
 
     private Component failure;
     private List<PlaybackQueue.Entry> entries = List.of();
+    private final java.util.Map<TrackSource, MusicText.TrackCaption> trackCaptions = new java.util.HashMap<>();
+    private final java.util.Map<Long, Component> trackLabels = new java.util.HashMap<>();
     private long selectedId = NO_ENTRY;
     private int offset;
     private int left, toolbarY, rowHeight;
@@ -121,12 +123,20 @@ final class MusicQueuePanel {
             int previous = selectedIndex();
             list.cancelDrag();
             entries = updated;
+            list.rowMotion.clear();
+            list.renderedTops.clear();
+            trackLabels.clear();
+            trackCaptions.clear();
             if (selectedIndex() < 0) {
                 select(entries.isEmpty() ? -1 : Math.clamp(previous, 0, entries.size() - 1), false);
             }
         }
         scroll(0);
         refreshControls();
+    }
+
+    private Component trackLabel(PlaybackQueue.Entry entry) {
+        return trackLabels.computeIfAbsent(entry.id(), id -> MusicText.listTitle(entry.source()));
     }
 
     private void refreshControls() {
@@ -210,28 +220,43 @@ final class MusicQueuePanel {
 
     private final class QueueList extends AbstractWidget {
         private long draggedId = NO_ENTRY;
-        private double pressY, pointerY;
+        private double pressY, pointerY, grabOffset;
+        private float displayedOffset;
+        private final StudioMotion.Value scrollMotion = new StudioMotion.Value(offset);
+        private final java.util.Map<Long, StudioMotion.Value> rowMotion = new java.util.HashMap<>();
+        private final java.util.Map<Integer, Integer> renderedTops = new java.util.HashMap<>();
+        private long settlingId = NO_ENTRY;
+        private float settlingTop;
         private boolean moved, pointerInColumn;
         private int edgeTicks;
 
         QueueList(int x, int y, int w, int h) {
             super(x, y, w, h, label("title", "Playback list"));
+            displayedOffset = offset;
         }
 
         int rows() { return height / rowHeight; }
 
         private int target(double y) {
-            int row = Math.clamp((int) Math.floor((y - getY()) / rowHeight), 0, rows() - 1);
-            return Math.min(offset + row, entries.size() - 1);
+            return Math.clamp((int) Math.floor((y - rowTop(0)) / rowHeight), 0, entries.size() - 1);
         }
 
         @Override public void onClick(MouseButtonEvent event, boolean doubleClick) {
-            int index = offset + (int) ((event.y() - getY()) / rowHeight);
-            if (index >= entries.size()) return;
+            int index = -1;
+            int hitTop = 0;
+            if (event.x() >= getRight() - (maxOffset() == 0 ? 0 : 7)) return;
+            for (var row : renderedTops.entrySet()) {
+                if (row.getKey() > index && event.y() >= row.getValue() && event.y() < row.getValue() + rowHeight) {
+                    index = row.getKey();
+                    hitTop = row.getValue();
+                }
+            }
+            if (index < 0) return;
             select(index, false);
             if (event.x() < getX() + GRIP_WIDTH) {
                 draggedId = selectedId;
                 pressY = pointerY = event.y();
+                grabOffset = pointerY - hitTop;
                 pointerInColumn = true;
             } else if (doubleClick) {
                 playSelected();
@@ -247,11 +272,34 @@ final class MusicQueuePanel {
 
         @Override public void onRelease(MouseButtonEvent event) {
             long id = draggedId;
-            boolean drop = moved && isMouseOver(event.x(), event.y()) && id == selectedId;
+            boolean drop = moved && isMouseOver(event.x(), event.y()) && id == selectedId
+                    && music.queue().entries().equals(entries);
+            int destination = drop ? target(event.y()) : -1;
+            int origin = drop ? indexOf(id) : -1;
+            var before = drop && origin != destination && !StudioMotion.reduced()
+                    ? new java.util.HashMap<>(renderedTops) : java.util.Map.<Integer, Integer>of();
+            pointerY = event.y();
             cancelDrag();
-            if (drop && music.queue().entries().equals(entries) && id != NO_ENTRY) {
-                moveTo(target(event.y()));
+            if (drop) {
+                moveTo(destination);
+                // Rebase the neighbors' last drawn coordinates onto their new slots.
+                if (selectedIndex() == destination) for (var row : before.entrySet()) {
+                    int oldIndex = row.getKey();
+                    int newIndex = oldIndex > origin && oldIndex <= destination ? oldIndex - 1
+                            : oldIndex < origin && oldIndex >= destination ? oldIndex + 1 : oldIndex;
+                    int displacement = row.getValue() - rowTop(newIndex);
+                    if (newIndex != oldIndex && displacement != 0)
+                        rowMotion.put(entries.get(newIndex).id(), new StudioMotion.Value(displacement));
+                }
             }
+        }
+
+        private int rowTop(int index) {
+            return getY() + index * rowHeight - Math.round(displayedOffset * rowHeight);
+        }
+
+        private int floatingTop() {
+            return Math.clamp((int) Math.round(pointerY - grabOffset), getY(), getBottom() - rowHeight);
         }
 
         void tickDrag() {
@@ -267,6 +315,10 @@ final class MusicQueuePanel {
         }
 
         void cancelDrag() {
+            if (moved && draggedId != NO_ENTRY) {
+                settlingId = draggedId;
+                settlingTop = floatingTop();
+            }
             draggedId = NO_ENTRY;
             moved = pointerInColumn = false;
             edgeTicks = 0;
@@ -308,7 +360,7 @@ final class MusicQueuePanel {
             if (index >= 0) {
                 var entry = entries.get(index);
                 var status = rowStatus(entry, playingRowId(), music.nextQueueId());
-                var title = MusicText.title(entry.source());
+                var title = trackLabel(entry);
                 output.add(NarratedElementType.TITLE, status == null ? title : title.copy().append(" · ").append(status));
                 output.add(NarratedElementType.POSITION, label("position", "Track %s of %s", index + 1, entries.size()));
                 output.add(NarratedElementType.USAGE,
@@ -332,59 +384,95 @@ final class MusicQueuePanel {
         }
 
         @Override protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+            if (height == 0 || entries.isEmpty()) return;
+            renderedTops.clear();
+            displayedOffset = Math.clamp(scrollMotion.approach(offset, StudioMotion.LIST_SCROLL), 0, maxOffset());
+            boolean dragging = moved && draggedId != NO_ENTRY;
+            boolean sliding = dragging && !StudioMotion.reduced();
             if (draggedId != NO_ENTRY) g.requestCursor(CursorTypes.RESIZE_NS);
             int scrollGutter = maxOffset() == 0 ? 0 : 7;
             int rowWidth = width - scrollGutter;
             long playingId = playingRowId(), nextId = music.nextQueueId();
-            for (int index = offset; index < Math.min(offset + rows(), entries.size()); index++) {
-                var entry = entries.get(index);
-                int y = getY() + (index - offset) * rowHeight;
-                boolean selected = selectedId == entry.id();
-                boolean hover = mx >= getX() && mx < getX() + rowWidth && my >= y && my < y + rowHeight;
-                if (hover && draggedId == NO_ENTRY) {
-                    g.requestCursor(mx < getX() + GRIP_WIDTH ? CursorTypes.RESIZE_NS : CursorTypes.POINTING_HAND);
+            int origin = dragging ? indexOf(draggedId) : -1;
+            int destination = dragging && pointerInColumn ? target(pointerY) : origin;
+            int first = Math.max(0, (int) displayedOffset - 1);
+            int end = Math.min(entries.size(), (int) displayedOffset + rows() + 2);
+            g.enableScissor(getX(), getY(), getX() + rowWidth, getBottom());
+            try {
+                var visibleMotion = sliding || !rowMotion.isEmpty() || settlingId != NO_ENTRY
+                        ? new java.util.HashSet<Long>() : null;
+                for (int index = first; index < end; index++) {
+                    var entry = entries.get(index);
+                    if (sliding && index == origin) continue;
+                    int y = rowTop(index);
+                    int shift = !sliding ? 0 : index > origin && index <= destination ? -rowHeight
+                            : index < origin && index >= destination ? rowHeight : 0;
+                    if (shift != 0 || rowMotion.containsKey(entry.id()) || settlingId == entry.id()) {
+                        var motion = rowMotion.computeIfAbsent(entry.id(), ignored -> new StudioMotion.Value(0));
+                        if (settlingId == entry.id()) motion.snap(settlingTop - y);
+                        int displacement = Math.round(motion.approach(shift, StudioMotion.ROW_REORDER));
+                        if (displacement != 0 || shift != 0) visibleMotion.add(entry.id());
+                        y += displacement;
+                    }
+                    if (y + rowHeight <= getY() || y >= getBottom()) continue;
+                    renderedTops.put(index, y);
+                    boolean hover = !dragging && my >= getY() && my < getBottom()
+                            && mx >= getX() && mx < getX() + rowWidth && my >= y && my < y + rowHeight;
+                    if (hover && draggedId == NO_ENTRY) {
+                        g.requestCursor(mx < getX() + GRIP_WIDTH ? CursorTypes.RESIZE_NS : CursorTypes.POINTING_HAND);
+                    }
+                    drawRow(g, index, y, rowWidth, mx, hover, playingId, nextId);
                 }
-                if (selected || hover) {
-                    StudioSkin.draw(g, selected ? "segment_selected" : "row", getX(), y, rowWidth, rowHeight - 1);
-                }
-                if (selected && isFocused()) {
-                    StudioSkin.draw(g, "focus_ring", getX(), y, rowWidth, rowHeight - 1);
-                }
-                int centerY = y + rowHeight / 2;
-                int grip = StudioSkin.modulate(hover && mx < getX() + GRIP_WIDTH ? StudioPalette.LABEL : StudioPalette.SECONDARY);
-                for (int dy = -3; dy <= 3; dy += 3) {
-                    g.fill(getX() + 7, centerY + dy, getX() + 16, centerY + dy + 1, grip);
-                }
-                text(g, Component.literal(Integer.toString(index + 1)), getX() + GRIP_WIDTH, centerY, 24,
-                        StudioPalette.SECONDARY, StudioNanoVG.BODY);
-                Component rowStatus = rowStatus(entry, playingId, nextId);
-                int statusWidth = 0;
-                if (rowStatus != null) {
-                    statusWidth = (int) Math.ceil(StudioNanoVG.get().width(rowStatus.getString(), StudioNanoVG.SMALL)) + 9;
-                    text(g, rowStatus, getX() + rowWidth - 8 - statusWidth, centerY, statusWidth,
-                            music.queue().hasLoadFailure(entry.id()) && entry.id() != music.preparingQueueId() && entry.id() != playingId
-                                    ? StudioPalette.ERROR : StudioPalette.ACCENT, StudioNanoVG.SMALL);
-                }
-                int artSize = StudioTrackArtwork.ROW_SIZE;
-                StudioTrackArtwork.draw(g, entry.source(), getX() + 47, y + (rowHeight - artSize) / 2, artSize, false);
-                int titleInset = 47 + artSize + 6;
-                text(g, MusicText.title(entry.source()), getX() + titleInset, centerY, rowWidth - titleInset - 8 - statusWidth,
-                        StudioPalette.LABEL, StudioNanoVG.BODY);
-            }
-            if (moved && pointerInColumn && draggedId != NO_ENTRY) {
-                int destination = target(pointerY);
-                int origin = indexOf(draggedId);
-                if (destination != origin) {
-                    int y = getY() + (destination - offset + (destination > origin ? 1 : 0)) * rowHeight;
+                if (visibleMotion != null) rowMotion.keySet().retainAll(visibleMotion);
+                settlingId = NO_ENTRY;
+                if (sliding && origin >= 0) {
+                    int y = floatingTop();
+                    g.fill(getX(), y + 2, getX() + rowWidth, y + rowHeight, StudioSkin.modulate(0x48000000));
+                    drawRow(g, origin, y, rowWidth, getX(), true, playingId, nextId);
+                } else if (dragging && destination != origin) {
+                    int y = rowTop(destination + (destination > origin ? 1 : 0));
                     g.fill(getX() + 2, y - 1, getX() + rowWidth - 2, y + 1, StudioSkin.modulate(StudioPalette.ACCENT));
                 }
-            }
+            } finally { g.disableScissor(); }
             if (scrollGutter > 0) {
                 int thumb = Math.max(8, height * rows() / entries.size());
-                int thumbY = getY() + (height - thumb) * offset / maxOffset();
+                int thumbY = getY() + Math.round((height - thumb) * displayedOffset / maxOffset());
                 g.fill(getRight() - 3, getY(), getRight() - 1, getBottom(), StudioSkin.modulate(StudioPalette.SEPARATOR));
                 g.fill(getRight() - 3, thumbY, getRight() - 1, thumbY + thumb, StudioSkin.modulate(StudioPalette.SECONDARY));
             }
+        }
+
+        private void drawRow(GuiGraphicsExtractor g, int index, int y, int rowWidth, int mx,
+                             boolean hover, long playingId, long nextId) {
+            var entry = entries.get(index);
+            boolean selected = selectedId == entry.id();
+            if (selected || hover) {
+                StudioSkin.draw(g, selected ? "segment_selected" : "row", getX(), y, rowWidth, rowHeight - 1);
+            }
+            if (selected && isFocused()) {
+                StudioSkin.draw(g, "focus_ring", getX(), y, rowWidth, rowHeight - 1);
+            }
+            int centerY = y + rowHeight / 2;
+            int grip = StudioSkin.modulate(hover && mx < getX() + GRIP_WIDTH ? StudioPalette.LABEL : StudioPalette.SECONDARY);
+            for (int dy = -3; dy <= 3; dy += 3) {
+                g.fill(getX() + 7, centerY + dy, getX() + 16, centerY + dy + 1, grip);
+            }
+            text(g, Component.literal(Integer.toString(index + 1)), getX() + GRIP_WIDTH, centerY, 24,
+                    StudioPalette.SECONDARY, StudioNanoVG.BODY);
+            Component rowStatus = rowStatus(entry, playingId, nextId);
+            int statusWidth = 0;
+            if (rowStatus != null) {
+                statusWidth = (int) Math.ceil(StudioNanoVG.get().width(rowStatus.getString(), StudioNanoVG.SMALL)) + 9;
+                text(g, rowStatus, getX() + rowWidth - 8 - statusWidth, centerY, statusWidth,
+                        music.queue().hasLoadFailure(entry.id()) && entry.id() != music.preparingQueueId() && entry.id() != playingId
+                                ? StudioPalette.ERROR : StudioPalette.ACCENT, StudioNanoVG.SMALL);
+            }
+            int artSize = StudioTrackArtwork.rowSize(rowHeight - 1);
+            StudioTrackArtwork.draw(g, entry.source(), getX() + 47, y + (rowHeight - artSize) / 2, artSize, false);
+            int titleInset = 47 + artSize + 6;
+            var caption = trackCaptions.computeIfAbsent(entry.source(), MusicText::trackCaption);
+            StudioTrackArtwork.drawCaption(g, caption, getX() + titleInset, centerY,
+                    rowWidth - titleInset - 8 - statusWidth, rowHeight - 1, StudioPalette.LABEL);
         }
     }
 }

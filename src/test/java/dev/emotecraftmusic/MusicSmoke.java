@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 public final class MusicSmoke {
     public static void main(String[] args) throws Exception {
         verifyDisplaySpacing();
+        verifyTrackLabels();
         verifyStudioLayout();
         verifyStudioCaps();
         verifyLyricTimeline();
@@ -60,6 +61,34 @@ public final class MusicSmoke {
         }
         String cache = System.getenv("EMUSIC_TEST_FFMPEG_CACHE");
         if (cache != null) verifyTranscode(cache);
+    }
+
+    private static void verifyTrackLabels() {
+        String netease = "emotecraft_music.hud.source.netease_online";
+        for (String fee : List.of("", ",\"fee\":0", ",\"fee\":1", ",\"fee\":4", ",\"fee\":8")) {
+            var song = new TrackSource(TrackSource.Kind.NETEASE_ONLINE, "{\"songId\":\"123\"" + fee + "}", "Song");
+            var metadata = MusicText.trackMetadata(song);
+            boolean vip = fee.endsWith(":1");
+            require(vip == metadata.getString().startsWith("VIP · "), "only a VIP fee gets a VIP badge: " + fee);
+            require(vip ? metadata.getSiblings().contains(MusicText.tr(netease)) : metadata.equals(MusicText.tr(netease)),
+                    "NetEase songs declare their origin");
+            require(MusicText.listTitle(song).getString().endsWith(" | Song"), "list labels preserve the track title");
+        }
+        var custom = new TrackSource(TrackSource.Kind.SOURCE,
+                "{\"v\":1,\"scriptId\":\"" + "a".repeat(64) + "\",\"platform\":\"tx\",\"musicInfo\":{}}", "Song · QQ Music");
+        require(MusicText.trackMetadata(custom).equals(MusicText.tr("emotecraft_music.track.platform.tx")),
+                "custom songs display the catalog provider, not the resolver script");
+        require(MusicText.listTitle(custom).getString().endsWith(" | Song"), "legacy catalog suffix is not duplicated");
+        require(MusicText.trackCaption(custom).title().getString().equals("Song"),
+                "legacy platform suffix is omitted from the title line");
+        var structured = new TrackSource(TrackSource.Kind.SOURCE,
+                custom.value().replace("{}", "{\"name\":\"Song \u2014 Part II\",\"singer\":\"Artist\"}"), "Combined label");
+        var caption = MusicText.trackCaption(structured);
+        require(caption.title().getString().equals("Song \u2014 Part II") && caption.subtitle().getString().startsWith("Artist"),
+                "song title and artist come from separate metadata fields, not punctuation splitting");
+        require(MusicText.trackMetadata(TrackSource.library("demo")).equals(MusicText.tr("emotecraft_music.hud.source.library")),
+                "local library songs have a local origin");
+        System.out.println("PASS: track origin labels, explicit NetEase VIP and legacy metadata fallback");
     }
 
     private static void verifyShortTrackQuality(String ffmpeg, Path input, Path library, AudioSources sources,
@@ -426,6 +455,8 @@ public final class MusicSmoke {
     }
 
     private static void verifyStudioLayout() {
+        int navCount = MusicScreen.navigationCount();
+        require(navCount == 5, "both providers share one navigation slot");
         for (int width : new int[]{240, 320, 441, 442, 640, 960}) {
             for (int height = 180; height <= 480; height++) {
                 var layout = StudioLayout.fit(width, height);
@@ -433,19 +464,25 @@ public final class MusicSmoke {
                 require(layout.bodyX() + layout.bodyWidth() == layout.width() - layout.inset(), "body and player share the right inset");
                 if (layout.rail()) {
                     require(layout.playerY() + StudioLayout.PLAYER_HEIGHT < layout.headingY(), "toolbar player clears the heading");
-                    require(layout.navY(3) + StudioLayout.CONTROL_HEIGHT < layout.navY(4),
-                            "sidebar playlist clears the last navigation tab");
-                    require(layout.navY(4) + StudioLayout.CONTROL_HEIGHT < layout.railToolsY(),
-                            "sidebar playlist clears Tools even at the minimum sidebar height");
+                    require(layout.navY(navCount - 2, navCount) + StudioLayout.CONTROL_HEIGHT <= layout.navY(navCount - 1, navCount),
+                            "sidebar tabs remain separate");
+                    require(layout.navY(navCount - 1, navCount) + StudioLayout.CONTROL_HEIGHT < layout.railToolsY(),
+                            "last sidebar tab clears Tools even at the minimum sidebar height");
                 }
                 if (layout.compactHeight()) require(layout.pagerY() + StudioLayout.CONTROL_HEIGHT / 2
                         == StudioLayout.HEADER_CENTER_Y, "compact pager shares the header center");
-                if (!layout.rail()) require(layout.navY(0) + StudioLayout.CONTROL_HEIGHT <=
+                if (!layout.rail()) require(layout.navY(0, navCount) + StudioLayout.CONTROL_HEIGHT <=
                         (layout.compactHeight() ? layout.toolbarY() : layout.headingY()), "tab strip fits before content");
                 require(layout.toolbarY() + StudioLayout.CONTROL_HEIGHT <= layout.listY(), "toolbar fits before rows");
                 require(layout.rowCount() > 0, "tracks remain reachable in compact mode");
-                require(StudioLayout.rowsBetween(MusicQueuePanel.listY(layout),
-                        layout.listBottom(), layout.rowHeight()) > 0, "embedded playback list retains a visible row");
+                for (int listStart : new int[]{layout.listY(), MusicQueuePanel.listY(layout), layout.sourceListY()}) {
+                    int listEnd = layout.listBottom();
+                    int stride = layout.trackStride(listStart, listEnd);
+                    require(stride <= StudioLayout.TRACK_STRIDE, "song lists share a compact maximum stride");
+                    int visible = StudioLayout.rowsBetween(listStart, listEnd, stride);
+                    require(visible > 0, "song lists retain a visible row in short viewports");
+                    require(listStart + visible * stride <= listEnd - 3, "song rows clear the bottom controls");
+                }
                 require(layout.sourceActionsY() >= layout.toolbarY() + StudioLayout.CONTROL_HEIGHT, "source actions clear search");
                 require(layout.sourceListY() >= layout.sourceActionsY() + layout.sourceActionsHeight(), "source actions clear rows");
                 require(StudioLayout.rowsBetween(layout.sourceListY(), layout.listBottom(), layout.rowHeight()) > 0,
@@ -454,7 +491,10 @@ public final class MusicSmoke {
                 require(layout.listY() + layout.rowHeight() * layout.rowCount() <= listEnd, "rows do not overlap controls");
             }
         }
-        require(StudioLayout.fit(640, 360).rail() && !StudioLayout.fit(320, 360).rail(), "responsive navigation");
+        var wide = StudioLayout.fit(640, 360);
+        require(StudioLayout.rowsBetween(wide.listY(), wide.listBottom(), wide.trackStride(wide.listY(), wide.listBottom())) == 5,
+                "wide playback history shows five tracks per page");
+        require(wide.rail() && !StudioLayout.fit(320, 360).rail(), "responsive navigation");
         require(StudioLayout.maxOffset(9, 4) == 5 && StudioLayout.maxOffset(2, 4) == 0
                 && StudioLayout.maxOffset(9, 0) == 0, "scroll clamps without blank final rows");
         System.out.println("PASS: studio layout for 1,806 viewport sizes and scroll bounds");

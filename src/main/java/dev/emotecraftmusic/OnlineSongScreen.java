@@ -28,13 +28,15 @@ final class OnlineSongScreen extends StudioListPanel {
     private boolean footerStatus;
     private List<String> titleLines = List.of();
     private String subtitle = "";
+    private final Component origin;
     private Component status = Component.empty();
     private boolean statusError;
 
     OnlineSongScreen(Screen parent, MusicMod music, TrackSource track) {
         super(parent, music, tr("emotecraft_music.song.title"));
         this.track = track;
-        if (track.kind() != TrackSource.Kind.SOURCE) {
+        origin = MusicText.trackMetadata(track);
+        if (!track.isOnlineSong()) {
             lyricsLoaded = true;
             return;
         }
@@ -107,7 +109,7 @@ final class OnlineSongScreen extends StudioListPanel {
     }
 
     private void requestLyrics() {
-        load(() -> OnlineTrackDetails.loadLyrics(metadata), result -> {
+        load(() -> OnlineTrackDetails.loadLyrics(metadata, music.sources().netease()), result -> {
             lyrics = result;
             lyricsLoaded = true;
         }, failure -> lyricsLoaded = lyricsFailed = true);
@@ -201,7 +203,9 @@ final class OnlineSongScreen extends StudioListPanel {
             type.draw(g, line, infoX, y, StudioPalette.LABEL, titleSize);
             y += titleSize + 3;
         }
-        if (!subtitle.isBlank()) text(g, Component.literal(subtitle), infoX, y, left + span - infoX, StudioPalette.SECONDARY, 9);
+        var byline = origin.copy();
+        if (!subtitle.isBlank()) byline.append(" · ").append(subtitle);
+        text(g, byline, infoX, y, left + span - infoX, StudioPalette.SECONDARY, 9);
 
         var playback = currentPlayback();
         updateTransport(playback);

@@ -28,11 +28,14 @@ final class OnlineTrackDetails {
     private static final int MAX_TEXT = 256 * 1024, MAX_IMAGE = 2 * 1024 * 1024;
     private static final HttpClient HTTP = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY)
             .connectTimeout(Duration.ofSeconds(4)).followRedirects(HttpClient.Redirect.NEVER).build();
-    record Track(String platform, JsonObject info) {}
+    record Track(String platform, JsonObject info, boolean builtIn) {
+        Track(String platform, JsonObject info) { this(platform, info, false); }
+    }
 
     private OnlineTrackDetails() {}
 
     static Track track(TrackSource source) throws IOException {
+        if (source.kind() == TrackSource.Kind.NETEASE_ONLINE) return new Track("wy", NeteaseMusic.trackInfo(source), true);
         var payload = CustomMusicSources.payload(source.value());
         return new Track(payload.platform(), LxPlaylist.playbackInfo(payload.platform(), payload.musicInfo()));
     }
@@ -41,12 +44,13 @@ final class OnlineTrackDetails {
         boolean empty() { return timed.lines().isEmpty() && plain.isEmpty(); }
     }
 
-    static TimedLyrics lyrics(Track track) throws InterruptedException {
-        try { return loadLyrics(track).timed(); }
+    static TimedLyrics lyrics(Track track, NeteaseMusic netease) throws InterruptedException {
+        try { return loadLyrics(track, netease).timed(); }
         catch (IOException | IllegalArgumentException e) { return TimedLyrics.parse(""); }
     }
 
-    static Lyrics loadLyrics(Track track) throws IOException, InterruptedException {
+    static Lyrics loadLyrics(Track track, NeteaseMusic netease) throws IOException, InterruptedException {
+        if (track.builtIn()) return netease.lyrics(field(track.info(), "songmid"));
         var embedded = lyricText(field(track.info(), "lyric"), field(track.info(), "tlyric"));
         if (!embedded.empty()) return embedded;
         String lyricUrl = field(track.info(), "lrcUrl");
@@ -93,7 +97,7 @@ final class OnlineTrackDetails {
 
     /** Fill legacy LX payloads that contain a song ID but omit display metadata. */
     static Track presentation(Track track) throws InterruptedException {
-        if (!track.platform().equals("wy")) return track;
+        if (track.builtIn() || !track.platform().equals("wy")) return track;
         var info = track.info();
         String id = field(info, "songmid");
         if (!id.matches("[0-9]{1,24}")) return track;
@@ -465,7 +469,20 @@ final class OnlineTrackDetails {
         catch (IOException | IllegalArgumentException ignored) { return null; }
     }
 
-    static int[] decodeImage(byte[] bytes) throws IOException {
+    static boolean isNeteaseArtwork(URI uri) {
+        String host = uri.getHost();
+        return "https".equalsIgnoreCase(uri.getScheme()) && host != null
+                && host.toLowerCase(java.util.Locale.ROOT).endsWith(".music.126.net")
+                && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getRawUserInfo() == null && uri.getRawFragment() == null;
+    }
+
+    static int[] neteaseArtwork(String address, boolean avatar) throws IOException, InterruptedException {
+        return decodeImage(get(address, MAX_IMAGE, true), avatar);
+    }
+
+    static int[] decodeImage(byte[] bytes) throws IOException { return decodeImage(bytes, false); }
+
+    static int[] decodeImage(byte[] bytes, boolean avatar) throws IOException {
         if (bytes.length > MAX_IMAGE) throw new IOException("Cover too large");
         try (var stream = new javax.imageio.stream.MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(stream);
@@ -484,9 +501,19 @@ final class OnlineTrackDetails {
                     graphics.drawImage(input, 0, 0, COVER_SIZE, COVER_SIZE, x, y, x + side, y + side, null);
                 } finally { graphics.dispose(); }
                 int[] pixels = square.getRGB(0, 0, COVER_SIZE, COVER_SIZE, null, 0, COVER_SIZE);
-                softenCoverCorners(pixels);
+                if (avatar) cropAvatar(pixels);
+                else softenCoverCorners(pixels);
                 return pixels;
             } finally { reader.dispose(); }
+        }
+    }
+
+    private static void cropAvatar(int[] pixels) {
+        double radius = COVER_SIZE / 2.0;
+        for (int y = 0; y < COVER_SIZE; y++) for (int x = 0; x < COVER_SIZE; x++) {
+            double edge = Math.clamp(radius + .5 - Math.hypot(x + .5 - radius, y + .5 - radius), 0, 1);
+            int i = y * COVER_SIZE + x, pixel = pixels[i];
+            pixels[i] = ((int) Math.round((pixel >>> 24) * edge) << 24) | (pixel & 0xffffff);
         }
     }
 
@@ -513,13 +540,18 @@ final class OnlineTrackDetails {
     }
 
     private static byte[] get(String address, int limit) throws IOException, InterruptedException {
-        URI uri = LxScriptRuntime.mediaUri(address);
+        return get(address, limit, false);
+    }
+
+    private static byte[] get(String address, int limit, boolean neteaseArtwork) throws IOException, InterruptedException {
         for (int hop = 0; ; hop++) {
+            if (neteaseArtwork && !isNeteaseArtwork(URI.create(address))) throw new IOException("Invalid NetEase image host");
+            URI uri = LxScriptRuntime.mediaUri(address);
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6)).GET().build();
             try { return HttpBytes.read(HTTP, request, limit, 6); }
             catch (HttpBytes.Redirect redirect) {
                 if (hop == 2 || redirect.location.length() > 4096) throw redirect;
-                uri = LxScriptRuntime.mediaUri(uri.resolve(redirect.location).toASCIIString());
+                address = uri.resolve(redirect.location).toASCIIString();
             }
         }
     }

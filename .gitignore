@@ -24,3 +24,5 @@ Thumbs.db
 /local.properties
 *.jks
 *.keystore
+netease-session.dat
+netease-session-*.tmp

@@ -17,7 +17,16 @@ import java.util.concurrent.TimeUnit;
 
 /** Shared by all song lists. Only the client thread reads or changes cache/texture state. */
 final class StudioTrackArtwork {
-    static final int ROW_SIZE = 16;
+    static int rowSize(int height) { return Math.min(22, height - 2); }
+
+    static void drawCaption(GuiGraphicsExtractor g, MusicText.TrackCaption caption, int x, float centerY,
+                            int width, int height, int ink) {
+        boolean compact = height < 21;
+        float gap = compact ? 4 : 5.5f;
+        NeteaseLibraryView.text(g, caption.title(), x, centerY - gap, width, ink, compact ? 8 : StudioNanoVG.BODY);
+        NeteaseLibraryView.text(g, caption.subtitle(), x, centerY + gap, width, StudioPalette.SECONDARY,
+                compact ? 7 : StudioNanoVG.SMALL);
+    }
     private static final int CAPACITY = 96;
     private static final long RETRY_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final StudioTrackArtwork INSTANCE = new StudioTrackArtwork();
@@ -45,9 +54,21 @@ final class StudioTrackArtwork {
         StudioSkin.draw(g, accent ? "note_accent" : "note", x + inset, y + inset, icon, icon);
     }
 
+    static void drawNetease(GuiGraphicsExtractor g, String url, int x, int y, int size, boolean avatar, String icon) {
+        if (!avatar) StudioSkin.draw(g, "nav_selected", x, y, size, size);
+        if (!url.isBlank() && INSTANCE.drawCached(g, (avatar ? "avatar:" : "playlist:") + url,
+                () -> OnlineTrackDetails.neteaseArtwork(url, avatar), x, y, size)) return;
+        int inset = size / 5;
+        StudioSkin.drawTinted(g, icon, x + inset, y + inset, size - 2 * inset, size - 2 * inset, StudioPalette.ACCENT);
+    }
+
     private boolean drawOnline(GuiGraphicsExtractor g, TrackSource track, int x, int y, int size) {
-        if (closed || track.kind() != TrackSource.Kind.SOURCE) return false;
-        String key = track.value();
+        return track.isOnlineSong() && drawCached(g, track.kind().name() + ":" + track.value(),
+                () -> OnlineTrackDetails.cover(OnlineTrackDetails.track(track)), x, y, size);
+    }
+
+    private boolean drawCached(GuiGraphicsExtractor g, String key, StudioListPanel.Work<int[]> work, int x, int y, int size) {
+        if (closed) return false;
         var entry = cache.get(key);
         if (entry != null) {
             if (entry.texture() != null) {
@@ -59,7 +80,7 @@ final class StudioTrackArtwork {
         if (pending.add(key)) {
             var client = Minecraft.getInstance();
             try {
-                loader.execute(() -> load(client, key, track));
+                loader.execute(() -> load(client, key, work));
             } catch (RejectedExecutionException e) {
                 pending.remove(key); // The next render may retry once a slot is available.
             }
@@ -67,10 +88,10 @@ final class StudioTrackArtwork {
         return false;
     }
 
-    private void load(Minecraft client, String key, TrackSource track) {
+    private void load(Minecraft client, String key, StudioListPanel.Work<int[]> work) {
         int[] pixels = null;
         try {
-            pixels = OnlineTrackDetails.cover(OnlineTrackDetails.track(track));
+            pixels = work.run();
         } catch (IOException | RuntimeException ignored) {
             // Invalid metadata or a failed image leaves the placeholder in place.
         } catch (InterruptedException e) {

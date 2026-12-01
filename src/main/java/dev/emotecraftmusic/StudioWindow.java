@@ -73,7 +73,8 @@ public abstract class StudioWindow extends Screen {
     }
 
     protected final void tooltip(AbstractWidget widget, Component label) {
-        widgetHints.put(widget, label);
+        if (label == null) widgetHints.remove(widget);
+        else widgetHints.put(widget, label);
     }
 
     protected final void offerTooltip(Component label, int x, int y, int w, int h, int mx, int my) {

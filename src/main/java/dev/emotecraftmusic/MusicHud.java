@@ -38,7 +38,7 @@ final class MusicHud {
         clear();
         var next = new Card(source, lyricStart, leadIn, duration);
         card = next;
-        if (source.kind() != TrackSource.Kind.SOURCE) {
+        if (!source.isOnlineSong()) {
             next.lyrics = TimedLyrics.parse("");
             return;
         }
@@ -47,7 +47,7 @@ final class MusicHud {
         catch (java.io.IOException e) { next.lyrics = TimedLyrics.parse(""); return; }
         next.lyricsTask = Thread.startVirtualThread(() -> {
             try {
-                var lyrics = OnlineTrackDetails.lyrics(track);
+                var lyrics = OnlineTrackDetails.lyrics(track, music.sources().netease());
                 client.execute(() -> {
                     if (card == next && !next.ended) {
                         next.lyrics = lyrics;

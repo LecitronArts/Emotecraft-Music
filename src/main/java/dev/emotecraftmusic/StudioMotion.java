@@ -6,6 +6,8 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 /** Time-based, saturating motion. Only moving controls have state to update. */
 final class StudioMotion {
     static final long OPEN = 230_000_000L;
+    static final long LIST_SCROLL = 180_000_000L;
+    static final long ROW_REORDER = 145_000_000L;
     static final long CLOSE = 150_000_000L;
     private static final boolean PREFER_REDUCED = Boolean.getBoolean("emotecraft_music.reduceMotion");
 
@@ -39,6 +41,8 @@ final class StudioMotion {
         private long started;
 
         Value(float initial) { from = target = initial; }
+
+        void snap(float value) { from = target = value; }
 
         float approach(float next, long duration) {
             if (reduced()) return from = target = next;

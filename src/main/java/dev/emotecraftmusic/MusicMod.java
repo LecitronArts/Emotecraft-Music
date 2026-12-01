@@ -43,6 +43,7 @@ public final class MusicMod implements ClientModInitializer {
     private final MusicTracks tracks = new MusicTracks(FabricLoader.getInstance().getConfigDir().resolve("emotecraft-music"));
     private final ExecutorService loader = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("emotecraft-music-loader").factory());
     private final AudioSources sources = new AudioSources(tracks);
+    private final SearchHistory neteaseHistory = new SearchHistory(tracks.directory().resolve("search-history-netease.txt"));
     private final SearchHistory searchHistory = new SearchHistory(tracks.directory().resolve("search-history.txt"));
     private final PlaybackHistory history = new PlaybackHistory(tracks.directory().resolve("history.json"));
     // Command handlers and these fields belong to the Minecraft client thread.
@@ -78,6 +79,7 @@ public final class MusicMod implements ClientModInitializer {
         hud.register();
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             loader.shutdownNow();
+            sources.netease().close();
             try {
                 history.shutdown();
             } catch (IOException e) {
@@ -99,6 +101,10 @@ public final class MusicMod implements ClientModInitializer {
         } catch (IOException e) {
             LOG.warn("Could not load search history", e);
         }
+        try { neteaseHistory.load(); }
+        catch (IOException e) { LOG.warn("Could not load NetEase search history", e); }
+        try { sources.netease().restoreSession(); }
+        catch (IOException e) { LOG.warn("Could not restore saved NetEase login; sign in again to replace it"); }
         var category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("emotecraft_music", "music"));
         MusicControls.register(this, category);
         var openStudio = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.emotecraft_music.open_studio",
@@ -136,11 +142,11 @@ public final class MusicMod implements ClientModInitializer {
 
     AudioSources sources() { return sources; }
 
-    SearchHistory searchHistory() { return searchHistory; }
+    SearchHistory searchHistory(boolean netease) { return netease ? neteaseHistory : searchHistory; }
 
-    void recordSearch(String keyword) {
+    void recordSearch(boolean netease, String keyword) {
         try {
-            searchHistory.record(keyword);
+            searchHistory(netease).record(keyword);
         } catch (IOException e) {
             LOG.warn("Could not save search history", e);
         }

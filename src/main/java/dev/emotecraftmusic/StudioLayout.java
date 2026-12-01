@@ -4,6 +4,7 @@ package dev.emotecraftmusic;
 record StudioLayout(int width, int height, int inset, boolean rail, boolean compactHeight, int bodyX, int bodyWidth,
                     int headingY, int toolbarY, int listY, int pagerY, int playerY, int rowHeight, int rowCount) {
     static final int CONTROL_HEIGHT = 20;
+    static final int TRACK_STRIDE = 24;
     static final int GAP = 6;
     static final int RAIL_WIDTH = 92;
     static final int PLAYER_HEIGHT = 38;
@@ -15,7 +16,7 @@ record StudioLayout(int width, int height, int inset, boolean rail, boolean comp
         int width = fitExtent(viewportWidth, 448, 304);
         int height = fitExtent(viewportHeight, 266, 202);
         int inset = width >= 352 ? 12 : 8;
-        boolean compact = height < (width >= 352 ? 188 : 220);
+        boolean compact = height < (width >= 352 ? 202 : 220);
         boolean rail = width >= 352 && !compact;
         int bodyX = rail ? RAIL_WIDTH + inset : inset;
         int headingY = rail ? 47 + GAP : 57;
@@ -38,11 +39,14 @@ record StudioLayout(int width, int height, int inset, boolean rail, boolean comp
     }
 
     boolean showRailSubtitle() {
-        return rail && height >= 207;
+        return rail && height >= 226;
     }
 
-    int navY(int index) {
-        return rail ? (showRailSubtitle() ? 65 : 46) + index * 22 : 28;
+    int navY(int index, int count) {
+        if (!rail) return 28;
+        int top = showRailSubtitle() ? 65 : 46;
+        int step = Math.min(22, (railToolsY() - CONTROL_HEIGHT - 2 - top) / Math.max(1, count - 1));
+        return top + index * step;
     }
 
     int railToolsY() { return height - inset - CONTROL_HEIGHT; }
@@ -63,6 +67,10 @@ record StudioLayout(int width, int height, int inset, boolean rail, boolean comp
     int sourceListY() {
         return sourceActionsY() + sourceActionsHeight()
                 + (compactHeight ? (sourceActionsHeight() < CONTROL_HEIGHT ? 2 : 4) : 10);
+    }
+
+    int trackStride(int start, int end) {
+        return Math.max(rowHeight, Math.min(TRACK_STRIDE, end - start - 3));
     }
 
     static int rowsBetween(int start, int end, int height) {

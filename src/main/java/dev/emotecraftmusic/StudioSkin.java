@@ -41,6 +41,10 @@ final class StudioSkin {
         draw(g, "panel", x, y, width, height);
     }
 
+    static void popover(GuiGraphicsExtractor g, int x, int y, int width, int height) {
+        draw(g, "search_history_popover", x, y, width, height);
+    }
+
     static void shadow(GuiGraphicsExtractor g, int x, int y, int width, int height) {
         int padding = 14; // Matches the baked extent around the window silhouette.
         draw(g, "window_shadow", x - padding, y - padding + 4, width + 2 * padding, height + 2 * padding);

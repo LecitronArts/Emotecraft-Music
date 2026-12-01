@@ -3,7 +3,7 @@ package dev.emotecraftmusic;
 import java.util.Objects;
 
 record TrackSource(Kind kind, String value, String title) {
-    enum Kind { LIBRARY, DEMO, FILE, URL, SOURCE }
+    enum Kind { LIBRARY, DEMO, FILE, URL, SOURCE, NETEASE_ONLINE }
 
     TrackSource {
         Objects.requireNonNull(kind);
@@ -12,6 +12,8 @@ record TrackSource(Kind kind, String value, String title) {
         title = title.replaceAll("[\\p{Cc}\\p{Cf}]", " ").strip();
         if (title.length() > 180) title = title.substring(0, 180);
     }
+
+    boolean isOnlineSong() { return kind == Kind.SOURCE || kind == Kind.NETEASE_ONLINE; }
 
     // The retired provider's track IDs cannot be resolved by an arbitrary installed script.
     static boolean isRetiredTrackEntry(com.google.gson.JsonElement entry) {

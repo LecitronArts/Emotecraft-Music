@@ -37,10 +37,15 @@ final class MusicActionsScreen extends StudioListPanel {
             action("play_next", left + half + 6, actions, span - half - 6, () -> add(true));
             action("presets", left, actions + 28, half, () -> show(new MusicPresetScreen(this, music, track)));
             action("queue", left + half + 6, actions + 28, span - half - 6, this::showQueue);
-            boolean details = track.kind() == TrackSource.Kind.SOURCE && !(parent instanceof OnlineSongScreen);
-            action("play", left, actions + 56, details ? half : span, () -> music.start(minecraft, track, this::report));
-            if (details) button(tr("emotecraft_music.song.lyrics"), left + half + 6, actions + 56, span - half - 6,
+            boolean details = track.isOnlineSong() && !(parent instanceof OnlineSongScreen);
+            MusicScreen studio = studioParent();
+            boolean clip = track.kind() == TrackSource.Kind.NETEASE_ONLINE && studio != null;
+            int slot = (span - (details && clip ? 12 : details || clip ? 6 : 0)) / (1 + (details ? 1 : 0) + (clip ? 1 : 0));
+            action("play", left, actions + 56, slot, () -> music.start(minecraft, track, this::report));
+            if (details) button(tr("emotecraft_music.song.lyrics"), left + slot + 6, actions + 56, slot,
                     () -> show(new OnlineSongScreen(this, music, track)));
+            if (clip) action("clip", left + (slot + 6) * (details ? 2 : 1), actions + 56, slot,
+                    () -> studio.openClip(track));
         }
         button(tr("emotecraft_music.studio.back"), left, bottom - 29, Math.min(64, span), this::onClose);
     }
@@ -49,11 +54,15 @@ final class MusicActionsScreen extends StudioListPanel {
         button(tr("emotecraft_music.actions." + label), x, y, w, press);
     }
 
-    private void showQueue() {
+    private MusicScreen studioParent() {
         Screen source = parent;
         while (source instanceof StudioListPanel panel) source = panel.parent;
-        MusicScreen studio = source instanceof MusicScreen existing ? existing : new MusicScreen(music);
-        studio.showQueue(minecraft);
+        return source instanceof MusicScreen studio ? studio : null;
+    }
+
+    private void showQueue() {
+        MusicScreen studio = studioParent();
+        (studio == null ? new MusicScreen(music) : studio).showQueue(minecraft);
     }
 
     private void show(Screen screen) { minecraft.gui.setScreen(screen); }

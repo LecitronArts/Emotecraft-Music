@@ -44,6 +44,9 @@ final class AudioSources {
             .connectTimeout(java.time.Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final MusicTracks tracks;
     private final CustomMusicSources custom;
+    private final NeteaseMusic netease;
+
+    NeteaseMusic netease() { return netease; }
 
     CustomMusicSources custom() { return custom; }
 
@@ -55,6 +58,7 @@ final class AudioSources {
         this.tracks = tracks;
         this.ffmpeg = ffmpeg;
         this.custom = new CustomMusicSources(tracks.directory().resolve("sources"));
+        this.netease = new NeteaseMusic(tracks.directory());
     }
 
     static TrackSource link(String input) throws MusicText.Failure {
@@ -102,6 +106,7 @@ final class AudioSources {
                     } finally { Files.deleteIfExists(temporary); }
                 }
                 case SOURCE -> customOnline(source, clip, progress);
+                case NETEASE_ONLINE -> prepareNetease(source, clip, progress).animation();
             };
         }
         return switch (source.kind()) {
@@ -110,6 +115,7 @@ final class AudioSources {
             case FILE -> file(Path.of(source.value()), progress);
             case URL -> online(downloads, httpUri(source.value()), null, progress);
             case SOURCE -> customOnline(source, null, progress);
+            case NETEASE_ONLINE -> prepareNetease(source, null, progress).animation();
         };
     }
 
@@ -131,6 +137,17 @@ final class AudioSources {
 
     private Animation online(HttpClient client, URI uri, AudioClip clip, Consumer<Component> report)
             throws IOException, InterruptedException {
+        return prepareOnline(client, uri, clip, report).animation();
+    }
+
+    private MusicClipScreen.PreparedClip prepareNetease(TrackSource source, AudioClip clip, Consumer<Component> report)
+            throws IOException, InterruptedException {
+        stage(report, "resolve", "Resolving the music source…");
+        return prepareOnline(customDownloads, netease.resolve(source), clip, report);
+    }
+
+    private MusicClipScreen.PreparedClip prepareOnline(HttpClient client, URI uri, AudioClip clip, Consumer<Component> report)
+            throws IOException, InterruptedException {
         stage(report, "download", "Downloading audio…");
         Path input = Files.createTempFile("emusic-download-", ".audio");
         try {
@@ -144,7 +161,7 @@ final class AudioSources {
             } catch (IOException e) {
                 throw new MusicText.Failure(e, "emotecraft_music.error.download");
             }
-            return prepareAudio(input, clip, report).animation();
+            return prepareAudio(input, clip, report);
         } finally {
             Files.deleteIfExists(input);
         }
@@ -200,6 +217,11 @@ final class AudioSources {
     }
 
     long clipDuration(TrackSource source) throws IOException, InterruptedException {
+        if (source.kind() == TrackSource.Kind.NETEASE_ONLINE) {
+            String duration = OnlineTrackDetails.field(NeteaseMusic.trackInfo(source), "duration");
+            if (duration.matches("[1-9][0-9]{0,8}")) return Long.parseLong(duration);
+            throw new MusicText.Failure("emotecraft_music.error.audio_invalid");
+        }
         Path file = Path.of(source.value());
         validateFile(file);
         Path diagnostic = Files.createTempFile("emusic-probe-", ".log");
@@ -226,7 +248,8 @@ final class AudioSources {
     }
 
     MusicClipScreen.PreparedClip prepareClip(TrackSource source, AudioClip clip) throws IOException, InterruptedException {
-        return prepareClip(source, clip, IGNORE_PROGRESS);
+        return source.kind() == TrackSource.Kind.NETEASE_ONLINE ? prepareNetease(source, clip, IGNORE_PROGRESS)
+                : prepareClip(source, clip, IGNORE_PROGRESS);
     }
 
     private MusicClipScreen.PreparedClip prepareClip(TrackSource source, AudioClip clip, Consumer<Component> report)

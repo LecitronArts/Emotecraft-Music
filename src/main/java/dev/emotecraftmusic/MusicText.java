@@ -19,6 +19,65 @@ final class MusicText {
         };
     }
 
+    static Component trackMetadata(TrackSource source) {
+        String platform = "";
+        boolean vip = false;
+        if (source.isOnlineSong()) {
+            try {
+                var track = OnlineTrackDetails.track(source);
+                platform = track.platform();
+                vip = "wy".equals(platform) && "1".equals(OnlineTrackDetails.field(track.info(), "fee"));
+            } catch (IOException ignored) {
+                // Old or unreadable metadata still has a known source kind.
+            }
+        }
+        var origin = switch (platform) {
+            case "wy" -> tr("emotecraft_music.hud.source.netease_online");
+            case "kw", "kg", "tx", "mg" -> tr("emotecraft_music.track.platform." + platform);
+            default -> tr("emotecraft_music.hud.source." + source.kind().name().toLowerCase(java.util.Locale.ROOT));
+        };
+        return vip ? Component.literal("VIP · ").append(origin) : origin;
+    }
+
+    record TrackCaption(Component title, Component subtitle) {}
+
+    static TrackCaption trackCaption(TrackSource source) {
+        if (source.isOnlineSong()) {
+            try {
+                var info = OnlineTrackDetails.track(source).info();
+                String name = OnlineTrackDetails.field(info, "name");
+                String artist = OnlineTrackDetails.field(info, "singer");
+                Component provider = trackMetadata(source);
+                return new TrackCaption(name.isBlank() ? listName(source) : Component.literal(name),
+                        artist.isBlank() ? provider : Component.literal(artist).append(" · ").append(provider));
+            } catch (IOException | IllegalArgumentException ignored) { }
+        }
+        return new TrackCaption(listName(source), trackMetadata(source));
+    }
+
+    static Component listTitle(TrackSource source) {
+        return trackMetadata(source).copy().append(" | ").append(listName(source));
+    }
+
+    private static Component listName(TrackSource source) {
+        Component name = title(source);
+        if (source.kind() == TrackSource.Kind.SOURCE) {
+            // Older catalog entries already include an English platform suffix.
+            try {
+                String suffix = switch (CustomMusicSources.payload(source.value()).platform()) {
+                    case "kw" -> " · Kuwo";
+                    case "kg" -> " · Kugou";
+                    case "tx" -> " · QQ Music";
+                    default -> "";
+                };
+                String raw = source.title();
+                if (!suffix.isEmpty() && raw.endsWith(suffix) && raw.length() > suffix.length())
+                    name = Component.literal(raw.substring(0, raw.length() - suffix.length()));
+            } catch (IOException ignored) { }
+        }
+        return name;
+    }
+
     static Component failure(Exception exception, Component fallback) {
         return exception instanceof Failure localized ? localized.message() : fallback;
     }

@@ -4,6 +4,7 @@
   "version": "${version}",
   "name": "Emotecraft Music",
   "description": "Play local audio, direct links and custom music sources through Emotecraft.",
+  "license": "All Rights Reserved",
   "environment": "client",
   "mixins": ["emotecraft_music.mixins.json"],
   "entrypoints": { "client": ["dev.emotecraftmusic.MusicMod"] },

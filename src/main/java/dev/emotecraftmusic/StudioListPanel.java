@@ -80,6 +80,7 @@ abstract class StudioListPanel extends StudioWindow {
     }
 
     void text(GuiGraphicsExtractor g, Component message, int x, int centerY, int maxWidth, int color, int size) {
+        if (maxWidth <= 0) return;
         var type = StudioNanoVG.get();
         String visible = type.fit(StudioTypography.separateScripts(message.getString()), maxWidth, size);
         type.draw(g, visible, x, centerY, color, size);

@@ -24,9 +24,9 @@ final class SearchHistory {
         entries = normalize(Files.readAllLines(path), null);
     }
 
-    List<String> matching(String input, int limit) {
+    List<String> matching(String input) {
         String query = key(input.strip());
-        return entries.stream().filter(term -> key(term).contains(query)).limit(limit).toList();
+        return entries.stream().filter(term -> key(term).contains(query)).toList();
     }
 
     void record(String input) throws IOException {

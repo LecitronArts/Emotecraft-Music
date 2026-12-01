@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.input.InputWithModifiers;
@@ -36,6 +37,11 @@ final class MusicScreen extends StudioWindow {
     private static final int DISABLED = StudioPalette.TERTIARY;
     private static final int ON_PRIMARY = StudioPalette.ON_ACCENT;
     private static final int ICON_SIZE = 16;
+    private static final int PROVIDER_CHOICE_ICON_INSET = 8;
+    private static final int NAV_LABEL_INSET = 24;
+    private static final int NAV_TRAILING_INSET = 10;
+    private static final int NAV_MARK_SIZE = 8;
+    private static final int PROVIDER_ARROW_WIDTH = 14;
     private static final String LINK_ICON = "rail_link";
     private static final int FIELD_TEXT_X = 23;
     private static final int FIELD_END_INSET = 8;
@@ -43,7 +49,7 @@ final class MusicScreen extends StudioWindow {
     private CustomMusicSourceScreen.Snapshot sources;
     private Component sourceError;
     private boolean loadingSources;
-    private StudioButton manageSources, importPlaylist, addTrack;
+    private StudioButton manageSources, importPlaylist, addTrack, neteaseAccount, neteasePlaylists;
     private static final int SUGGESTION_HEADER = 15;
     private static final int SUGGESTION_GAP = 3;
     private static final int SUGGESTION_BLOCK = 0x1271606c;
@@ -52,35 +58,71 @@ final class MusicScreen extends StudioWindow {
     private static final int SUGGESTION_DELETE_SIZE = 12;
     private static final int MAX_SUGGESTIONS = 5;
     private StudioInputFont studioFont;
+    private static final List<Tab> NAV_TABS = List.of(Tab.LOCAL, Tab.SOURCE, Tab.LINK, Tab.HISTORY, Tab.QUEUE);
+    private static final int PROVIDER_MENU_INSET = 3;
+    private static final int PROVIDER_MENU_GAP = 2;
+    private static final long PROVIDER_MENU_MOTION = 160_000_000L;
+    private final StudioMotion.Value providerMotion = new StudioMotion.Value(0);
+    private boolean providerExpanded;
+    private float providerReveal;
+    private StudioButton providerArrow;
+    private Tab providerTab = Tab.NETEASE;
+    private int providerMenuX, providerMenuY, providerMenuWidth;
+    private final List<StudioButton> providerMenu = new ArrayList<>();
     private final List<StudioButton> navigation = new ArrayList<>();
     private final List<StudioButton> rows = new ArrayList<>();
-    private final List<StudioActionButton> rowActions = new ArrayList<>();
+    private final List<AbstractWidget> rowActions = new ArrayList<>();
     private StudioActionButton tools;
     private List<String> library = List.of();
     private List<TrackSource> filtered = List.of();
-    private List<TrackSource> results = List.of();
+    private static final class OnlineSearch {
+        String keywords = "", submitted = "";
+        List<TrackSource> results = List.of();
+        boolean searching;
+        long revision;
+        Component error;
+    }
+
+    private final OnlineSearch customSearch = new OnlineSearch();
+    private final OnlineSearch neteaseSearch = new OnlineSearch();
+    private final OnlineSearch playlistSearch = new OnlineSearch();
+    private boolean playlistMode;
+    private int playlistOffset;
+    private NeteaseMusic.Page playlistResults = new NeteaseMusic.Page(List.of(), false);
+    private boolean showingPlaylists() { return tab == Tab.NETEASE && playlistMode; }
+    private int resultCount() { return showingPlaylists() ? playlistResults.rows().size() : filtered.size(); }
+    private OnlineSearch onlineSearch() { return showingPlaylists() ? playlistSearch : tab == Tab.NETEASE ? neteaseSearch : customSearch; }
+    private boolean onlineTab() { return isProvider(tab); }
+    private SearchHistory onlineHistory() { return music.searchHistory(tab == Tab.NETEASE); }
     private CustomMusicSources.PlaylistImport lastPlaylist;
     private final StudioMotion.Value selectedTab = new StudioMotion.Value(0);
     private long tabChanged, listChanged;
+    private final StudioMotion.Value trackScroll = new StudioMotion.Value(0);
+    private int trackPageSize, firstTrackRow;
+    private float displayedTrackOffset;
     private final int[] tabOffsets = new int[Tab.values().length];
     private Tab tab = Tab.LOCAL;
-    private String keywords = "", link = "";
+    private String link = "";
     private EditBox input;
     private List<String> searchSuggestions = List.of();
     private boolean suggestionsDismissed;
-    private int selectedSuggestion = -1;
+    private final StudioMotion.Value suggestionScroll = new StudioMotion.Value(0);
+    private int suggestionScrollPixels;
+    private final SearchHistoryViewport suggestionViewport = new SearchHistoryViewport();
     private StudioButton submit, clearFilter;
-    private boolean searching, picking, confirmingClear;
+    private boolean picking, confirmingClear;
 
-    private String submittedSearch = "";
-    private long searchRevision, sourceRefreshRevision;
-    private Component searchError;
+    private long sourceRefreshRevision;
     private String query = "";
     private Component status;
     private TrackSource playing;
     private boolean statusError;
     private boolean truncated;
     private StudioLayout layout;
+    private int rowStride;
+    private boolean neteaseHeaderActions;
+    private int searchFieldInset;
+    private NeteaseMusic.Account currentNeteaseAccount;
     private int x, y, bodyX, bodyWidth, searchY, rowY, pagerY, playerY, offset;
     private StudioButton previous, next, stop, pause, cancelClear;
     private final MusicQueuePanel queuePanel;
@@ -109,20 +151,39 @@ final class MusicScreen extends StudioWindow {
         rows.clear();
         rowActions.clear();
         navigation.clear();
+        providerMenu.clear();
         previous = null;
 
-        Tab[] tabs = Tab.values();
-        for (int i = 0; i < tabs.length; i++) {
-            Tab target = tabs[i];
-            int available = bodyWidth - (tabs.length - 1) * (GAP / 2);
-            int left = layout.rail() ? x + 9 : bodyX + i * available / tabs.length + i * (GAP / 2);
-            int top = y + layout.navY(i);
-            int span = layout.rail() ? RAIL_WIDTH - 18 : (i + 1) * available / tabs.length - i * available / tabs.length;
-            var nav = button(left, top, span, CONTROL_HEIGHT, target.label, Kind.NAV, () -> switchTab(target));
-            nav.selected = tab == target;
-            if (target == Tab.QUEUE) tooltip(nav, target.title);
+        int count = navigationCount();
+        int navWidth = bodyWidth - (count - 1) * (GAP / 2);
+        for (int i = 0; i < count; i++) {
+            Tab target = NAV_TABS.get(i);
+            boolean provider = isProvider(target);
+            Component label = provider ? providerTab.label : target.label;
+            int left = layout.rail() ? x + 9 : bodyX + i * navWidth / count + i * (GAP / 2);
+            int top = y + layout.navY(i, count);
+            int span = layout.rail() ? RAIL_WIDTH - 18 : (i + 1) * navWidth / count - i * navWidth / count;
+            var nav = button(left, top, span - (provider ? PROVIDER_ARROW_WIDTH : 0), CONTROL_HEIGHT, label,
+                    provider ? Kind.PROVIDER_NAV : Kind.NAV,
+                    () -> switchTab(provider ? providerTab : target));
+            if (provider) {
+                Component switchLabel = tr("emotecraft_music.studio.switch_provider");
+                providerArrow = button(left + nav.getWidth(), top, PROVIDER_ARROW_WIDTH, CONTROL_HEIGHT,
+                        switchLabel, Kind.PROVIDER_ARROW, this::toggleProviderMenu);
+                tooltip(providerArrow, switchLabel);
+            }
+            nav.navIcon = switch (target) {
+                case LOCAL -> "rail_library";
+                case NETEASE, SOURCE -> providerIcon(providerTab);
+                case LINK -> LINK_ICON;
+                case HISTORY -> "rail_history";
+                case QUEUE -> "rail_queue";
+            };
+            nav.selected = navigationIndex(tab) == i;
+            if (target == Tab.QUEUE || provider) tooltip(nav, label);
             navigation.add(nav);
         }
+        layoutProviderMenu();
         boolean custom = tab == Tab.SOURCE;
         var active = custom ? activeSource() : null;
         boolean showSearch = active != null && active.canSearch();
@@ -133,15 +194,30 @@ final class MusicScreen extends StudioWindow {
         int fieldRight = right - actionWidth - GAP;
         int sourceActionsY = y + (showSearch ? layout.sourceActionsY() : layout.toolbarY());
         int sourceActionsHeight = showSearch ? layout.sourceActionsHeight() : CONTROL_HEIGHT;
-        if (showSearch) rowY = y + layout.sourceListY();
-        int fieldLeft = bodyX;
+        Component playlistsLabel = NeteaseAccountScreen.label("my_playlists");
+        if (tab == Tab.NETEASE) {
+            Component mode = NeteaseAccountScreen.label(playlistMode ? "playlists_title" : "song_search_mode");
+            var toggle = button(bodyX, searchY, actionWidth, CONTROL_HEIGHT, mode, Kind.OUTLINE, this::toggleNeteaseSearch);
+            tooltip(toggle, NeteaseAccountScreen.label("switch_search_mode"));
+            searchFieldInset = actionWidth + GAP;
+        } else searchFieldInset = 0;
+        var type = StudioNanoVG.get();
+        int playlistWidth = tab == Tab.NETEASE ? Math.min(bodyWidth / 2, Math.max(70,
+                (int) Math.ceil(type.width(playlistsLabel.getString(), StudioNanoVG.SMALL)) + 31)) : 0;
+        neteaseHeaderActions = tab == Tab.NETEASE && !layout.compactHeight() && bodyWidth >= 93 + playlistWidth + 2 * GAP
+                + (int) Math.ceil(type.width(pageTitle().getString(), StudioNanoVG.TITLE));
+        if (showSearch || (tab == Tab.NETEASE && !neteaseHeaderActions)) rowY = y + layout.sourceListY();
+        if (neteaseHeaderActions) rowY += 3; // Give the count label room below the search field.
+        rowStride = layout.trackStride(rowY, y + layout.listBottom());
+        int fieldLeft = bodyX + searchFieldInset;
         input = null;
         searchSuggestions = List.of();
-        selectedSuggestion = -1;
+        suggestionViewport.update(0, 0, true);
         clearFilter = null;
         manageSources = null;
         importPlaylist = null;
         addTrack = null;
+        neteaseAccount = neteasePlaylists = null;
         if ((!custom && tab != Tab.HISTORY && tab != Tab.QUEUE) || showSearch) {
             int clearInset = tab == Tab.LOCAL ? CONTROL_HEIGHT : 0;
             input = addRenderableWidget(new EditBox(studioFont, fieldLeft + FIELD_TEXT_X, searchY + CONTROL_HEIGHT / 2 - StudioInputFont.CENTER_OFFSET,
@@ -149,16 +225,16 @@ final class MusicScreen extends StudioWindow {
                     showSearch ? tab.action : tab.title));
             input.setBordered(false);
             input.setMaxLength(tab == Tab.LINK ? 8192 : SearchHistory.MAX_QUERY_LENGTH);
-            input.setHint(tab.hint.copy().withStyle(style -> style.withColor(MUTED)));
-            input.setValue(switch (tab) { case LOCAL -> query; case SOURCE -> keywords; case LINK -> link; default -> ""; });
+            input.setHint((showingPlaylists() ? NeteaseAccountScreen.label("playlist_keyword") : tab.hint).copy().withStyle(style -> style.withColor(MUTED)));
+            input.setValue(switch (tab) { case LOCAL -> query; case SOURCE, NETEASE -> onlineSearch().keywords; case LINK -> link; default -> ""; });
             input.setTextColor(ON_SURFACE);
             input.setTextShadow(false);
-            if (showSearch) refreshSuggestions();
+            if (onlineTab()) refreshSuggestions();
             input.setResponder(value -> {
                 switch (tab) {
                     case LOCAL -> { query = value; offset = 0; filter(); }
-                    case SOURCE -> {
-                        keywords = value;
+                    case SOURCE, NETEASE -> {
+                        onlineSearch().keywords = value;
                         suggestionsDismissed = false;
                         refreshSuggestions();
                         update();
@@ -183,17 +259,16 @@ final class MusicScreen extends StudioWindow {
             Component manageLabel = tr("emotecraft_music.source.manage");
             if (active != null) {
                 int gap = bodyWidth < 240 ? 4 : GAP;
-                int available = bodyWidth - 2 * gap;
-                int addWidth = available * 3 / 10;
-                int importWidth = available * 4 / 10;
-                int manageWidth = available - addWidth - importWidth;
-                addTrack = button(bodyX, sourceActionsY, addWidth, sourceActionsHeight,
+                int buttonWidth = (bodyWidth - 2 * gap) / 3;
+                int startX = bodyX + (bodyWidth - 3 * buttonWidth - 2 * gap) / 2;
+                int step = buttonWidth + gap;
+                addTrack = button(startX, sourceActionsY, buttonWidth, sourceActionsHeight,
                         tr("emotecraft_music.source.add_track"), showSearch ? Kind.OUTLINE : Kind.PRIMARY,
                         this::addSourceTrack);
-                importPlaylist = button(bodyX + addWidth + gap, sourceActionsY, importWidth, sourceActionsHeight,
+                importPlaylist = button(startX + step, sourceActionsY, buttonWidth, sourceActionsHeight,
                         tr("emotecraft_music.source.import_playlist"), Kind.OUTLINE, this::openPlaylistImport);
                 tooltip(importPlaylist, tr("emotecraft_music.playlist.title"));
-                manageSources = button(right - manageWidth, sourceActionsY, manageWidth, sourceActionsHeight,
+                manageSources = button(startX + 2 * step, sourceActionsY, buttonWidth, sourceActionsHeight,
                         manageLabel, Kind.OUTLINE, this::openSourceManager);
             } else {
                 manageSources = button(right - actionWidth, searchY, actionWidth, CONTROL_HEIGHT,
@@ -201,30 +276,55 @@ final class MusicScreen extends StudioWindow {
             }
         } else if (tab == Tab.QUEUE) {
             submit = null;
-            queuePanel.mount(bodyX, bodyWidth, searchY, rowY, y + layout.listBottom(), layout.rowHeight(), this::addRenderableWidget);
+            queuePanel.mount(bodyX, bodyWidth, searchY, rowY, y + layout.listBottom(), rowStride, this::addRenderableWidget);
         } else {
             submit = button(right - actionWidth, searchY, actionWidth, CONTROL_HEIGHT, tab.action,
                     tab == Tab.HISTORY ? Kind.OUTLINE : Kind.PRIMARY, this::submit);
         }
+        if (tab == Tab.NETEASE) {
+            int actionY = neteaseHeaderActions ? searchY - CONTROL_HEIGHT - 3 : y + layout.sourceActionsY();
+            int actionHeight = neteaseHeaderActions ? CONTROL_HEIGHT : layout.sourceActionsHeight();
+            int accountWidth = Math.min(neteaseHeaderActions ? 93 : 125, bodyWidth - playlistWidth - GAP);
+            int accountX = neteaseHeaderActions ? right - playlistWidth - GAP - accountWidth : bodyX;
+            int playlistX = right - playlistWidth;
+            neteaseAccount = button(accountX, actionY, accountWidth, actionHeight,
+                    NeteaseAccountScreen.label("home_guest"), Kind.NETEASE_ACCOUNT, () -> openNeteasePanel(true));
+            neteaseAccount.active = NeteaseMusic.supported();
+            neteasePlaylists = button(playlistX, actionY, playlistWidth, actionHeight,
+                    playlistsLabel, Kind.NETEASE_COLLECTION, () -> openNeteasePanel(false));
+        }
         cancelClear = tab == Tab.HISTORY ? button(right - actionWidth - 53, searchY, 49, CONTROL_HEIGHT,
                 tr("emotecraft_music.studio.cancel"), Kind.TEXT, () -> { confirmingClear = false; update(); }) : null;
-        int rowCount = tab == Tab.QUEUE ? 0 : StudioLayout.rowsBetween(rowY, y + layout.listBottom(), layout.rowHeight());
-        for (int i = 0; i < rowCount; i++) {
+        int rowCount = tab == Tab.QUEUE ? 0 : StudioLayout.rowsBetween(rowY, y + layout.listBottom(), rowStride);
+        trackPageSize = rowCount;
+        for (int i = 0; i < (rowCount == 0 ? 0 : rowCount + 1); i++) {
             int index = i;
-            int rowTop = rowY + layout.rowHeight() * i;
-            int actionSpan = Math.min(48, bodyWidth / 4);
-            rows.add(button(bodyX, rowTop, bodyWidth - actionSpan - 13, layout.rowHeight() - 3, tr("emotecraft_music.studio.track"), Kind.ROW, () -> {
-                int selected = offset + index;
-                if (selected >= filtered.size()) return;
+            int rowTop = rowY + rowStride * i;
+            int actionSpan = showingPlaylists() ? 0 : Math.min(tab == Tab.NETEASE ? 24 : 48, bodyWidth / 4);
+            rows.add(addWidget(new StudioButton(bodyX, rowTop, bodyWidth - actionSpan - 13, rowStride - 3, tr("emotecraft_music.studio.track"), Kind.ROW, () -> {
+                int selected = firstTrackRow + index;
+                if (selected >= resultCount()) return;
+                if (showingPlaylists()) {
+                    minecraft.gui.setScreen(new NeteasePlaylistScreen(this, music, playlistResults.rows().get(selected), true));
+                    return;
+                }
                 var source = filtered.get(selected);
-                if (source.kind() == TrackSource.Kind.SOURCE) minecraft.gui.setScreen(new OnlineSongScreen(this, music, source));
+                if (source.isOnlineSong()) minecraft.gui.setScreen(new OnlineSongScreen(this, music, source));
                 else music.start(minecraft, source, this::report);
-            }));
-            rowActions.add(addRenderableWidget(new StudioActionButton(right - actionSpan - 8, rowTop,
-                    actionSpan, layout.rowHeight() - 3, tr("emotecraft_music.actions.more"), false, null, ignored -> {
-                        int selected = offset + index;
-                        if (selected < filtered.size()) openActions(filtered.get(selected));
-                    })));
+            })));
+            Component moreLabel = tr("emotecraft_music.actions.more");
+            Runnable more = () -> {
+                int selected = firstTrackRow + index;
+                if (selected < filtered.size()) openActions(filtered.get(selected));
+            };
+            if (tab == Tab.NETEASE) {
+                var button = addWidget(new StudioButton(right - actionSpan - 8, rowTop, actionSpan, rowStride - 3, moreLabel, Kind.NETEASE_MORE, more));
+                tooltip(button, moreLabel);
+                rowActions.add(button);
+            } else {
+                rowActions.add(addWidget(new StudioActionButton(right - actionSpan - 8, rowTop,
+                        actionSpan, rowStride - 3, moreLabel, false, null, ignored -> more.run())));
+            }
         }
         int toolsWidth = layout.rail() ? RAIL_WIDTH - 18 : 53;
         int toolsX = layout.rail() ? x + 9 : right - toolsWidth;
@@ -256,6 +356,7 @@ final class MusicScreen extends StudioWindow {
                     if (error) minecraft.gui.chatListener().handleSystemMessage(message, false);
                 }))) : null;
         if (seekBar != null) seekBar.visible = false;
+        trackScroll.snap(offset);
         filter();
     }
 
@@ -272,11 +373,11 @@ final class MusicScreen extends StudioWindow {
     }
 
     private void clearSourceResults() {
-        searchRevision++;
-        searching = false;
-        submittedSearch = "";
-        searchError = null;
-        results = List.of();
+        customSearch.revision++;
+        customSearch.searching = false;
+        customSearch.submitted = "";
+        customSearch.error = null;
+        customSearch.results = List.of();
         tabOffsets[Tab.SOURCE.ordinal()] = 0;
         if (tab == Tab.SOURCE) offset = 0;
     }
@@ -301,10 +402,12 @@ final class MusicScreen extends StudioWindow {
             if (client.gui.screen() == this && tab == Tab.SOURCE) {
                 boolean editing = input != null && input.isFocused();
                 boolean managing = manageSources != null && manageSources.isFocused();
+                int menuFocus = providerMenu.indexOf(getFocused());
                 rebuildWidgets();
-                if (editing && input != null) setInitialFocus(input);
+                if (providerExpanded && menuFocus >= 0) setInitialFocus(providerMenu.get(menuFocus));
+                else if (editing && input != null) setInitialFocus(input);
                 else if (managing) setInitialFocus(manageSources);
-                else if (client.getLastInputType().isKeyboard()) setInitialFocus(navigation.get(Tab.SOURCE.ordinal()));
+                else if (client.getLastInputType().isKeyboard()) setInitialFocus(navigation.get(navigationIndex(Tab.SOURCE)));
             }
         });
     }
@@ -317,7 +420,7 @@ final class MusicScreen extends StudioWindow {
             if (tab != Tab.SOURCE || !source.equals(activeSource())) return;
             clearSourceResults();
             lastPlaylist = playlist;
-            results = playlist.tracks();
+            customSearch.results = playlist.tracks();
             listChanged = System.nanoTime();
         }));
     }
@@ -328,7 +431,7 @@ final class MusicScreen extends StudioWindow {
         minecraft.gui.setScreen(new CustomMusicTrackScreen(this, music.sources().custom(), source, track -> {
             if (tab != Tab.SOURCE || !source.equals(activeSource())) return;
             clearSourceResults();
-            results = List.of(track);
+            customSearch.results = List.of(track);
             listChanged = System.nanoTime();
         }));
     }
@@ -346,12 +449,92 @@ final class MusicScreen extends StudioWindow {
         }
     }
 
+    private static boolean isProvider(Tab tab) {
+        return tab == Tab.SOURCE || tab == Tab.NETEASE;
+    }
+
+    static int navigationCount() { return NAV_TABS.size(); }
+
+    private static int navigationIndex(Tab tab) {
+        return NAV_TABS.indexOf(isProvider(tab) ? Tab.SOURCE : tab);
+    }
+
+    private static float providerLabelWidth(Tab target) {
+        return StudioNanoVG.get().width(StudioTypography.separateScripts(target.label.getString()), StudioNanoVG.BODY);
+    }
+
+    private static String providerIcon(Tab target) {
+        return target == Tab.NETEASE ? "nav_globe" : "rail_source";
+    }
+
+    private int navSpan(StudioButton nav) {
+        return nav.getWidth() + (nav.kind == Kind.PROVIDER_NAV ? PROVIDER_ARROW_WIDTH : 0);
+    }
+
+    private void layoutProviderMenu() {
+        var anchor = navigation.get(navigationIndex(providerTab));
+        int labelsWidth = (int) Math.ceil(Math.max(providerLabelWidth(Tab.NETEASE), providerLabelWidth(Tab.SOURCE)));
+        int rowWidth = Math.max(navSpan(anchor), NAV_LABEL_INSET + labelsWidth + NAV_TRAILING_INSET + 6);
+        providerMenuWidth = Math.min(rowWidth + 2 * PROVIDER_MENU_INSET, bodyWidth);
+        providerMenuX = Math.clamp(anchor.getX() - PROVIDER_MENU_INSET, x + layout.inset() / 2,
+                bodyX + bodyWidth - providerMenuWidth);
+        providerMenuY = anchor.getY() + CONTROL_HEIGHT + PROVIDER_MENU_GAP;
+        addProviderChoice(Tab.NETEASE);
+        addProviderChoice(Tab.SOURCE);
+        if (providerExpanded) providerMenu.forEach(this::addWidget);
+    }
+
+    private int providerMenuHeight() {
+        return 2 * PROVIDER_MENU_INSET + providerMenu.size() * CONTROL_HEIGHT
+                + (providerMenu.size() - 1) * PROVIDER_MENU_GAP;
+    }
+
+    private void addProviderChoice(Tab target) {
+        var item = new StudioButton(providerMenuX + PROVIDER_MENU_INSET,
+                providerMenuY + PROVIDER_MENU_INSET + (CONTROL_HEIGHT + PROVIDER_MENU_GAP) * providerMenu.size(),
+                providerMenuWidth - 2 * PROVIDER_MENU_INSET, CONTROL_HEIGHT, target.label, Kind.PROVIDER_CHOICE,
+                () -> switchTab(target));
+        item.navIcon = providerIcon(target);
+        item.selected = target == providerTab;
+        providerMenu.add(item);
+    }
+
+    private void toggleProviderMenu() {
+        if (providerExpanded) { closeProviderMenu(); return; }
+        setProviderExpanded(true);
+        dismissSuggestions();
+        providerMenu.forEach(this::addWidget);
+        if (minecraft.getLastInputType().isKeyboard()) focusProviderChoice();
+    }
+
+    private void focusProviderChoice() {
+        setInitialFocus(providerMenu.stream().filter(item -> item.selected).findFirst().orElseThrow());
+    }
+
+    private void setProviderExpanded(boolean expanded) {
+        providerExpanded = expanded;
+        providerMotion.approach(expanded ? 1 : 0, PROVIDER_MENU_MOTION);
+    }
+
+    private void closeProviderMenu() {
+        setProviderExpanded(false);
+        if (providerMenu.contains(getFocused())) setFocused(null);
+        providerMenu.forEach(this::removeWidget);
+        if (minecraft.getLastInputType().isKeyboard()) setInitialFocus(providerArrow);
+    }
+
+    private void openNeteasePanel(boolean account) {
+        minecraft.gui.setScreen(account ? new NeteaseAccountScreen(this, music) : new NeteasePlaylistScreen(this, music, null));
+    }
+
     private void switchTab(Tab target) {
-        if (!selectTab(target)) return;
-        boolean keyboard = minecraft.getLastInputType().isKeyboard();
+        boolean wasExpanded = providerExpanded;
+        if (wasExpanded) closeProviderMenu();
+        boolean changed = selectTab(target);
+        if (!changed) return;
         rebuildWidgets();
-        if (keyboard) setInitialFocus(navigation.get(target.ordinal()));
-        if (target == Tab.SOURCE) refreshSources();
+        if (minecraft.getLastInputType().isKeyboard()) setInitialFocus(navigation.get(navigationIndex(target)));
+        if (changed && target == Tab.SOURCE) refreshSources();
     }
 
     private boolean selectTab(Tab target) {
@@ -359,6 +542,7 @@ final class MusicScreen extends StudioWindow {
         if (tab == Tab.QUEUE && queuePanel.cancelDrag()) setDragging(false);
         tabOffsets[tab.ordinal()] = offset;
         tab = target;
+        if (isProvider(target)) providerTab = target;
         suggestionsDismissed = false;
         tabChanged = System.nanoTime();
         offset = tabOffsets[target.ordinal()];
@@ -375,7 +559,7 @@ final class MusicScreen extends StudioWindow {
         switch (tab) {
             case LOCAL -> chooseLocal();
             case QUEUE -> { }
-            case SOURCE -> searchOnline();
+            case SOURCE, NETEASE -> searchOnline();
             case LINK -> {
                 try { openActions(AudioSources.link(link)); }
                 catch (MusicText.Failure e) { report(e.message(), true); }
@@ -393,33 +577,76 @@ final class MusicScreen extends StudioWindow {
         }
     }
 
-    private void searchOnline() {
-        String term = keywords.strip();
-        var source = activeSource();
-        if (term.isEmpty() || searching || loadingSources || source == null || !source.canSearch()) return;
-        music.recordSearch(term);
-        dismissSuggestions();
-        String sourceId = source.id();
-        long revision = ++searchRevision;
-        submittedSearch = term;
-        searching = true;
-        searchError = null;
-        results = List.of();
-        offset = 0;
-        tabOffsets[Tab.SOURCE.ordinal()] = 0;
-        filter();
-        var client = minecraft;
-        CustomMusicSourceScreen.runAsync(client, () -> music.sources().search(term, sourceId), (loaded, failure) -> {
-            if (searchRevision != revision) return;
-            searching = false;
-            results = failure == null ? List.copyOf(loaded) : List.of();
-            searchError = failure == null ? null : MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
-            listChanged = System.nanoTime();
-            if (client.gui.screen() == this && tab == Tab.SOURCE) filter();
-        });
+    private void toggleNeteaseSearch() {
+        playlistMode = !playlistMode;
+        offset = tabOffsets[Tab.NETEASE.ordinal()] = 0;
+        trackScroll.snap(0);
+        rebuildWidgets();
     }
 
-    private void openClip(TrackSource track) {
+    private void loadPlaylistPage(String term, int remoteOffset) {
+        var search = playlistSearch;
+        long revision = ++search.revision;
+        search.submitted = term;
+        search.searching = true;
+        search.error = null;
+        playlistOffset = remoteOffset;
+        playlistResults = new NeteaseMusic.Page(List.of(), false);
+        offset = tabOffsets[Tab.NETEASE.ordinal()] = 0;
+        trackScroll.snap(0);
+        filter();
+        var client = minecraft;
+        CustomMusicSourceScreen.runAsync(client, () -> music.sources().netease().searchPlaylists(term, remoteOffset),
+                (loaded, failure) -> {
+                    if (search.revision != revision) return;
+                    search.searching = false;
+                    if (failure == null) playlistResults = loaded;
+                    else search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
+                    if (client.gui.screen() == this && showingPlaylists()) {
+                        listChanged = System.nanoTime();
+                        filter();
+                    }
+                });
+    }
+
+    private void searchOnline() {
+        Tab requested = tab;
+        boolean builtIn = requested == Tab.NETEASE;
+        OnlineSearch search = onlineSearch();
+        String term = search.keywords.strip();
+        var source = builtIn ? null : activeSource();
+        if (term.isEmpty() || search.searching || (builtIn ? !NeteaseMusic.supported()
+                : loadingSources || source == null || !source.canSearch())) return;
+        music.recordSearch(builtIn, term);
+        dismissSuggestions();
+        if (showingPlaylists()) {
+            loadPlaylistPage(term, 0);
+            return;
+        }
+        long revision = ++search.revision;
+        search.submitted = term;
+        search.searching = true;
+        search.error = null;
+        search.results = List.of();
+        offset = 0;
+        tabOffsets[requested.ordinal()] = 0;
+        filter();
+        var client = minecraft;
+        CustomMusicSourceScreen.runAsync(client,
+                () -> builtIn ? music.sources().netease().search(term) : music.sources().search(term, source.id()),
+                (loaded, failure) -> {
+                    if (search.revision != revision) return;
+                    search.searching = false;
+                    search.results = failure == null ? List.copyOf(loaded) : List.of();
+                    search.error = failure == null ? null : MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
+                    if (client.gui.screen() == this && tab == requested && !showingPlaylists()) {
+                        listChanged = System.nanoTime();
+                        filter();
+                    }
+                });
+    }
+
+    void openClip(TrackSource track) {
         var client = minecraft;
         client.gui.setScreen(new MusicClipScreen(this, track, new MusicClipScreen.Hooks() {
             @Override public long durationMillis(TrackSource source) throws IOException, InterruptedException {
@@ -482,70 +709,127 @@ final class MusicScreen extends StudioWindow {
 
     private void filter() {
         String needle = query.strip().toLowerCase(Locale.ROOT);
-        filtered = switch (tab) {
+        List<TrackSource> tracks = switch (tab) {
             case LOCAL -> library.stream().filter(id -> id.toLowerCase(Locale.ROOT).contains(needle)).map(TrackSource::library).toList();
-            case SOURCE -> loadingSources ? List.of() : results;
+            case SOURCE -> loadingSources ? List.of() : customSearch.results;
+            case NETEASE -> showingPlaylists() ? List.of() : neteaseSearch.results;
             case LINK, QUEUE -> List.of();
             case HISTORY -> music.history().entries().stream().map(PlaybackHistory.Entry::source).toList();
         };
+        if (!tracks.equals(filtered)) trackScroll.snap(Math.clamp(offset, 0, StudioLayout.maxOffset(tracks.size(), trackPageSize)));
+        filtered = tracks;
         update();
+        positionTrackRows();
     }
 
     private void page(int direction) {
-        scroll(direction * rows.size());
+        if (showingPlaylists() && !playlistSearch.searching) {
+            int last = StudioLayout.maxOffset(resultCount(), trackPageSize);
+            if ((direction < 0 && offset == 0 && playlistOffset > 0) ||
+                    (direction > 0 && offset == last && playlistResults.more())) {
+                loadPlaylistPage(playlistSearch.submitted, playlistOffset + direction * NeteaseMusic.PLAYLIST_PAGE_SIZE);
+                return;
+            }
+        }
+        scroll(direction * trackPageSize);
     }
 
     private void scroll(int tracks) {
-        int previousOffset = offset;
         offset += tracks;
         update();
-        if (previousOffset != offset) listChanged = System.nanoTime();
     }
 
     private void update() {
         if (previous == null) return;
         playing = music.playing(minecraft);
-        int pageSize = rows.size();
-        int last = StudioLayout.maxOffset(filtered.size(), pageSize);
+        int pageSize = trackPageSize;
+        int last = StudioLayout.maxOffset(resultCount(), pageSize);
         offset = Math.clamp(offset, 0, last);
         boolean canStart = !music.busy();
-        previous.visible = next.visible = last > 0;
-        previous.active = offset > 0;
-        next.active = offset < last;
+        boolean remotePrevious = showingPlaylists() && !playlistSearch.searching && playlistOffset > 0;
+        boolean remoteNext = showingPlaylists() && !playlistSearch.searching && playlistResults.more();
+        previous.visible = next.visible = last > 0 || remotePrevious || remoteNext;
+        previous.active = offset > 0 || remotePrevious;
+        next.active = offset < last || remoteNext;
         if (tab == Tab.QUEUE) queuePanel.tick();
         if (clearFilter != null) clearFilter.visible = !query.isEmpty();
         if (addTrack != null) addTrack.active = !loadingSources;
         if (importPlaylist != null) importPlaylist.active = !loadingSources;
+        if (neteaseAccount != null) {
+            var account = currentNeteaseAccount = music.sources().netease().account();
+            Component label = account == null ? NeteaseAccountScreen.label("home_guest")
+                    : NeteaseAccountScreen.label("home_user", account.displayName());
+            if (!label.equals(neteaseAccount.getMessage())) {
+                neteaseAccount.setMessage(label);
+            }
+            tooltip(neteaseAccount, account == null ? NeteaseAccountScreen.label(NeteaseMusic.supported() ? "sign_in" : "unsupported")
+                    : NeteaseAccountScreen.label("home_user_hint", account.displayName(), account.id()));
+        }
         if (cancelClear != null) {
             cancelClear.visible = confirmingClear;
             submit.setMessage(confirmingClear ? tr("emotecraft_music.studio.confirm") : tab.action);
         }
         if (submit != null) {
-            if (tab == Tab.SOURCE)
-                submit.setMessage(searching ? tr("emotecraft_music.studio.searching") : tab.action);
+            if (onlineTab())
+                submit.setMessage(onlineSearch().searching ? tr("emotecraft_music.studio.searching") : tab.action);
             submit.active = switch (tab) {
                 case LOCAL -> canStart && !picking;
-                case SOURCE -> !loadingSources && !searching && !keywords.isBlank();
+                case SOURCE -> !loadingSources && !customSearch.searching && !customSearch.keywords.isBlank();
+                case NETEASE -> NeteaseMusic.supported() && !onlineSearch().searching && !onlineSearch().keywords.isBlank();
                 case LINK -> !link.isBlank() && canStart;
                 case HISTORY -> !filtered.isEmpty();
                 case QUEUE -> false;
             };
         }
         updateTransport();
-        for (int i = 0; i < pageSize; i++) {
+    }
+
+    private void positionTrackRows() {
+        if (trackPageSize == 0) return;
+        displayedTrackOffset = trackScroll.approach(offset, StudioMotion.LIST_SCROLL);
+        int pixels = Math.round(displayedTrackOffset * rowStride);
+        int first = pixels / rowStride;
+        if (first != firstTrackRow && (rows.contains(getFocused()) || rowActions.contains(getFocused()))) setFocused(null);
+        firstTrackRow = first;
+        int shift = pixels % rowStride;
+        boolean canStart = !music.busy();
+        for (int i = 0; i < rows.size(); i++) {
             StudioButton row = rows.get(i);
-            int index = offset + i;
-            row.visible = index < filtered.size();
-            rowActions.get(i).visible = row.visible;
-            row.followedByRow = i + 1 < pageSize && index + 1 < filtered.size();
+            int index = first + i;
+            int top = rowY + i * rowStride - shift;
+            row.setY(top);
+            rowActions.get(i).setY(top);
+            row.visible = index < resultCount() && top < trackViewportBottom() && top + row.getHeight() > rowY;
+            rowActions.get(i).visible = row.visible && !showingPlaylists();
+            row.followedByRow = top + rowStride < trackViewportBottom() && index + 1 < resultCount();
             row.active = canStart && row.visible;
-            row.track = row.visible ? filtered.get(index) : null;
+            if (showingPlaylists()) {
+                var entry = row.visible ? playlistResults.rows().get(index) : null;
+                if (!java.util.Objects.equals(entry, row.playlist)) {
+                    row.playlist = entry;
+                    row.neteaseRow = entry == null ? null : NeteaseLibraryView.Row.playlist(entry);
+                    if (entry != null) row.setMessage(NeteaseAccountScreen.label("playlist_row", entry.name(), entry.count()));
+                    tooltip(row, entry == null ? null : row.neteaseRow.overflowHint(row.getWidth(), row.getHeight(), false, false));
+                }
+                continue;
+            }
+            TrackSource source = row.visible ? filtered.get(index) : null;
+            boolean changed = !java.util.Objects.equals(source, row.track);
+            if (changed) {
+                row.track = source;
+                row.neteaseRow = tab == Tab.NETEASE && source != null ? NeteaseLibraryView.Row.song(source) : null;
+                row.trackCaption = source == null || row.neteaseRow != null ? null : MusicText.trackCaption(source);
+                if (source != null) {
+                    Component title = MusicText.listTitle(source);
+                    row.setMessage(title);
+                    if (row.neteaseRow == null) tooltip(row, title);
+                } else tooltip(row, null);
+            }
             if (row.visible) {
-                TrackSource source = row.track;
-                Component title = MusicText.title(source);
-                if (!title.equals(row.getMessage())) row.setMessage(title);
-                if (tab == Tab.SOURCE) tooltip(row, title);
-                row.selected = playing != null && source.kind() == playing.kind() && source.value().equals(playing.value());
+                boolean selected = playing != null && source.kind() == playing.kind() && source.value().equals(playing.value());
+                if (row.neteaseRow != null && (changed || selected != row.selected))
+                    tooltip(row, row.neteaseRow.overflowHint(row.getWidth(), row.getHeight(), selected, false));
+                row.selected = selected;
             }
         }
     }
@@ -572,21 +856,25 @@ final class MusicScreen extends StudioWindow {
         else update();
     }
 
-    private void refreshSuggestions() {
+    private void refreshSuggestions() { refreshSuggestions(true); }
+
+    private void refreshSuggestions(boolean reset) {
         int available = suggestionsAbove() ? searchY - SUGGESTION_GAP - y : suggestionSpaceBelow();
         int limit = Math.clamp((available - SUGGESTION_HEADER - 2 * suggestionPadding()) / suggestionRowHeight(), 0, MAX_SUGGESTIONS);
-        searchSuggestions = music.searchHistory().matching(keywords, limit);
-        selectedSuggestion = -1;
+        searchSuggestions = onlineHistory().matching(onlineSearch().keywords);
+        suggestionViewport.update(searchSuggestions.size(), limit, reset);
+        suggestionScroll.snap(suggestionViewport.offset());
+        suggestionScrollPixels = suggestionViewport.offset() * suggestionRowHeight();
     }
 
     private void dismissSuggestions() {
         suggestionsDismissed = true;
-        selectedSuggestion = -1;
+        suggestionViewport.clearSelection();
     }
 
     private boolean suggestionsVisible() {
-        return tab == Tab.SOURCE && input != null && input.isFocused() && !searching
-                && !loadingSources && !suggestionsDismissed && !searchSuggestions.isEmpty();
+        return onlineTab() && input != null && input.isFocused() && !onlineSearch().searching
+                && (tab != Tab.SOURCE || !loadingSources) && !suggestionsDismissed && suggestionViewport.rows() > 0;
     }
 
     private int suggestionRowHeight() { return layout.compactHeight() ? 16 : 17; }
@@ -599,26 +887,30 @@ final class MusicScreen extends StudioWindow {
     }
 
     private int suggestionTop() { return suggestionsAbove() ? searchY - SUGGESTION_GAP - suggestionPopupHeight() : searchY + CONTROL_HEIGHT + SUGGESTION_GAP; }
+    private int suggestionX() { return bodyX + searchFieldInset; }
     private int suggestionWidth() { return input.getWidth() + FIELD_TEXT_X + FIELD_END_INSET; }
     private int suggestionRowsTop() { return suggestionTop() + suggestionPadding() + SUGGESTION_HEADER; }
-    private int suggestionPopupHeight() { return 2 * suggestionPadding() + SUGGESTION_HEADER + searchSuggestions.size() * suggestionRowHeight(); }
-    private int suggestionLeft() { return bodyX + suggestionPadding(); }
-    private int suggestionRight() { return bodyX + suggestionWidth() - suggestionPadding(); }
-    private int suggestionDeleteX() { return suggestionRight() - suggestionRowHeight(); }
+    private int suggestionPopupHeight() { return 2 * suggestionPadding() + SUGGESTION_HEADER + suggestionViewport.rows() * suggestionRowHeight(); }
+    private int suggestionLeft() { return suggestionX() + suggestionPadding(); }
+    private int suggestionRight() { return suggestionX() + suggestionWidth() - suggestionPadding(); }
+    private int suggestionRowsRight() { return suggestionRight() - (suggestionViewport.maxOffset() > 0 ? 5 : 0); }
+    private int suggestionDeleteX() { return suggestionRowsRight() - suggestionRowHeight(); }
     private int suggestionClearX() {
         int labelWidth = (int) Math.ceil(StudioNanoVG.get().width(historyLabel("clear").getString(), StudioNanoVG.SMALL));
-        return Math.max(bodyX + suggestionWidth() / 2, suggestionRight() - labelWidth - 12);
+        return Math.max(suggestionX() + suggestionWidth() / 2, suggestionRight() - labelWidth - 12);
     }
 
     private boolean overSuggestions(double x, double y) {
-        return suggestionsVisible() && x >= bodyX && x < bodyX + suggestionWidth()
+        return suggestionsVisible() && x >= suggestionX() && x < suggestionX() + suggestionWidth()
                 && y >= suggestionTop() && y < suggestionTop() + suggestionPopupHeight();
     }
 
     private int suggestionAt(double y) {
         double local = y - suggestionRowsTop();
-        return local < 0 || local >= searchSuggestions.size() * suggestionRowHeight()
-                ? -1 : (int) (local / suggestionRowHeight());
+        int stride = suggestionRowHeight();
+        if (local < 0 || local >= suggestionViewport.rows() * stride) return -1;
+        int index = (int) ((local + suggestionScrollPixels) / stride);
+        return index < searchSuggestions.size() ? index : -1;
     }
 
     private void chooseSuggestion(int index) {
@@ -630,9 +922,9 @@ final class MusicScreen extends StudioWindow {
 
     private void deleteSuggestion(int index) {
         try {
-            music.searchHistory().remove(searchSuggestions.get(index));
-            refreshSuggestions();
-            if (!searchSuggestions.isEmpty()) selectedSuggestion = Math.min(index, searchSuggestions.size() - 1);
+            onlineHistory().remove(searchSuggestions.get(index));
+            refreshSuggestions(false);
+            suggestionViewport.select(index);
         } catch (IOException e) {
             report(MusicText.failure(e, historyLabel("delete_failed")), true);
         }
@@ -640,17 +932,18 @@ final class MusicScreen extends StudioWindow {
 
     private void confirmClearSuggestions() {
         var client = minecraft;
+        var history = onlineHistory();
         client.gui.setScreen(new StudioConfirmation(historyLabel("clear_title"), historyLabel("clear_detail"),
                 historyLabel("clear"), tr("emotecraft_music.studio.cancel"), confirmed -> {
                     if (confirmed) {
                         try {
-                            music.searchHistory().clear();
+                            history.clear();
                         } catch (IOException e) {
                             report(MusicText.failure(e, historyLabel("delete_failed")), true);
                         }
                     }
                     client.gui.setScreen(this);
-                    if (tab == Tab.SOURCE && input != null) {
+                    if (onlineTab() && input != null) {
                         suggestionsDismissed = false;
                         refreshSuggestions();
                         setInitialFocus(input);
@@ -660,6 +953,27 @@ final class MusicScreen extends StudioWindow {
 
     @Override
     protected boolean handleKey(net.minecraft.client.input.KeyEvent event) {
+        if (providerExpanded) {
+            if (event.isEscape()) { closeProviderMenu(); return true; }
+            int focused = providerMenu.indexOf(getFocused());
+            switch (event.key()) {
+                case InputConstants.KEY_UP, InputConstants.KEY_DOWN, InputConstants.KEY_TAB -> {
+                    if (focused < 0) focusProviderChoice();
+                    else {
+                        int step = event.key() == InputConstants.KEY_UP
+                                || (event.key() == InputConstants.KEY_TAB && event.hasShiftDown()) ? -1 : 1;
+                        setInitialFocus(providerMenu.get(Math.floorMod(focused + step, providerMenu.size())));
+                    }
+                }
+                default -> {
+                    if (event.isConfirmation()) {
+                        if (focused < 0) focusProviderChoice();
+                        else return providerMenu.get(focused).keyPressed(event);
+                    }
+                }
+            }
+            return true;
+        }
         if (suggestionsVisible()) {
             if (event.isEscape()) {
                 dismissSuggestions();
@@ -667,11 +981,10 @@ final class MusicScreen extends StudioWindow {
             }
             int key = event.key();
             if (key == InputConstants.KEY_UP || key == InputConstants.KEY_DOWN) {
-                int count = searchSuggestions.size();
-                selectedSuggestion = selectedSuggestion < 0 ? (key == InputConstants.KEY_DOWN ? 0 : count - 1)
-                        : Math.floorMod(selectedSuggestion + (key == InputConstants.KEY_DOWN ? 1 : -1), count);
+                suggestionViewport.moveSelection(key == InputConstants.KEY_DOWN ? 1 : -1);
                 return true;
             }
+            int selectedSuggestion = suggestionViewport.selected();
             if (key == InputConstants.KEY_DELETE && selectedSuggestion >= 0) {
                 if (event.hasShiftDown()) confirmClearSuggestions();
                 else deleteSuggestion(selectedSuggestion);
@@ -708,9 +1021,13 @@ final class MusicScreen extends StudioWindow {
 
     @Override
     protected boolean scrollWindow(double mx, double my, double scrollX, double scrollY) {
-        if (overSuggestions(mx, my)) return true;
+        if (providerExpanded) return true;
+        if (overSuggestions(mx, my)) {
+            if (scrollY != 0) suggestionViewport.scroll(scrollY < 0 ? 1 : -1);
+            return true;
+        }
         if (tab == Tab.QUEUE && queuePanel.scroll(mx, my, scrollY)) return true;
-        if (scrollY != 0 && mx >= bodyX && mx < bodyX + bodyWidth && my >= rowY && my < rowY + rows.size() * layout.rowHeight() && next.visible) {
+        if (scrollY != 0 && mx >= bodyX && mx < bodyX + bodyWidth && my >= rowY && my < trackViewportBottom() && next.visible) {
             scroll(scrollY < 0 ? 1 : -1);
             return true;
         }
@@ -748,16 +1065,18 @@ final class MusicScreen extends StudioWindow {
                     ON_SURFACE, titleEnd - titleX - GAP, StudioNanoVG.SECTION);
         }
         sprite(g, "studio_logo", left, centeredTop(headerCenter, logoSize), logoSize, logoSize);
-        float selection = selectedTab.approach(tab.ordinal(), 245_000_000L);
+        float selection = selectedTab.approach(navigationIndex(tab), 245_000_000L);
         int index = Math.min(navigation.size() - 1, (int) selection);
         var first = navigation.get(index);
         var second = navigation.get(Math.min(index + 1, navigation.size() - 1));
         float mix = selection - index;
         sprite(g, layout.rail() ? "nav_selected" : "segment_selected",
                 lerp(first.getX(), second.getX(), mix), lerp(first.getY(), second.getY(), mix),
-                lerp(first.getWidth(), second.getWidth(), mix), CONTROL_HEIGHT);
+                lerp(navSpan(first), navSpan(second), mix), CONTROL_HEIGHT);
         if (!layout.compactHeight()) {
-            text(g, pageTitle(), bodyX, y + layout.headingY() + 5, ON_SURFACE, bodyWidth, StudioNanoVG.TITLE);
+            int headingCenter = y + layout.headingY() + 5;
+            text(g, pageTitle(), bodyX, headingCenter, ON_SURFACE,
+                    neteaseHeaderActions ? neteaseAccount.getX() - bodyX - GAP : bodyWidth, StudioNanoVG.TITLE);
         }
         float windowOpacity = StudioSkin.alpha();
         float tabOpacity = StudioMotion.reduced() ? 1 : .40f + .60f * StudioMotion.ease(StudioMotion.elapsed(tabChanged, 215_000_000L));
@@ -766,13 +1085,40 @@ final class MusicScreen extends StudioWindow {
             queuePanel.extractToolbar(g);
             if (queuePanel.empty()) emptyMessage(g, tr("emotecraft_music.queue.empty"), MUTED);
         } else {
+            positionTrackRows();
             extractTrackPage(g, right);
         }
         StudioSkin.opacity(windowOpacity);
         extractPlayer(g);
+        providerReveal = providerMotion.approach(providerExpanded ? 1 : 0, PROVIDER_MENU_MOTION);
         extractControls(g, mx, my, delta);
+        if (trackPageSize > 0) {
+            g.enableScissor(bodyX, rowY, right, trackViewportBottom());
+            try {
+                int rowMouseY = my >= rowY && my < trackViewportBottom() ? my : -1;
+                for (int i = 0; i < rows.size(); i++) {
+                    rows.get(i).extractRenderState(g, mx, rowMouseY, delta);
+                    rowActions.get(i).extractRenderState(g, mx, rowMouseY, delta);
+                }
+            } finally { g.disableScissor(); }
+        }
         extractSearchSuggestions(g, mx, my);
+        if (providerExpanded) obscureWidgetTooltips();
+        if (providerReveal > 0) {
+            g.nextStratum();
+            float previous = StudioSkin.opacity(windowOpacity * providerReveal);
+            try {
+                StudioSkin.popover(g, providerMenuX, providerMenuY, providerMenuWidth, providerMenuHeight());
+                for (var item : providerMenu) {
+                    item.extractRenderState(g, providerExpanded ? mx : -1, providerExpanded ? my : -1, delta);
+                }
+            } finally {
+                StudioSkin.opacity(previous);
+            }
+        }
     }
+
+    private int trackViewportBottom() { return rowY + trackPageSize * rowStride - 3; }
 
     private void extractTrackPage(GuiGraphicsExtractor g, int right) {
         if (input != null) {
@@ -793,28 +1139,45 @@ final class MusicScreen extends StudioWindow {
             text(g, confirmingClear ? tr("emotecraft_music.studio.clear_prompt") : tr("emotecraft_music.studio.recent"), bodyX + CONTENT_TEXT_INSET, searchY + CONTROL_HEIGHT / 2f,
                     confirmingClear ? ERROR : MUTED, (confirmingClear ? cancelClear.getX() : submit.getX()) - bodyX - 8);
         }
-        if (!layout.compactHeight() && tab == Tab.SOURCE && !filtered.isEmpty() && !submittedSearch.isEmpty()) {
+        if (!layout.compactHeight() && tab == Tab.SOURCE && !filtered.isEmpty() && !customSearch.submitted.isEmpty()) {
             text(g, tr("emotecraft_music.studio.tracks", filtered.size()), bodyX + CONTENT_TEXT_INSET,
                     rowY - 6, MUTED, bodyWidth - CONTENT_TEXT_INSET, StudioNanoVG.SMALL);
-        } else if (!layout.compactHeight() && tab != Tab.SOURCE && tab != Tab.LINK && !filtered.isEmpty() && !rows.isEmpty()) {
-            Component count = tr("emotecraft_music.studio.tracks", filtered.size() + (tab == Tab.LOCAL && truncated ? "+" : ""));
+        } else if (!layout.compactHeight() && tab != Tab.SOURCE && tab != Tab.LINK && resultCount() > 0 && !rows.isEmpty()) {
+            Component count = showingPlaylists() ? NeteaseAccountScreen.label("item_range", playlistOffset + 1, playlistOffset + resultCount())
+                    : tr("emotecraft_music.studio.tracks", filtered.size() + (tab == Tab.LOCAL && truncated ? "+" : ""));
             text(g, count, bodyX + CONTENT_TEXT_INSET, rowY - 6, MUTED, bodyWidth, StudioNanoVG.SMALL);
         }
-        if (filtered.isEmpty() && rowY + 13 <= y + layout.listBottom()) {
+        if (resultCount() == 0 && onlineTab()) {
+            var search = onlineSearch();
+            boolean custom = tab == Tab.SOURCE;
+            boolean loading = search.searching || (custom && loadingSources);
+            boolean error = search.error != null || (custom ? sourceError != null : !NeteaseMusic.supported());
+            boolean idle = !loading && !error && search.submitted.isEmpty();
+            Component message = custom ? sourceMessage() : neteaseMessage();
+            NeteaseLibraryView.centeredState(g, bodyX, rowY, bodyWidth, y + layout.listBottom() - rowY - 3,
+                    error ? "warning" : "search_icon",
+                    idle ? NeteaseAccountScreen.label("discover") : message,
+                    idle ? message : Component.empty(), loading, error);
+        } else if (resultCount() == 0 && rowY + 13 <= y + layout.listBottom()) {
             emptyMessage(g, switch (tab) {
                 case LOCAL -> query.isBlank() ? tr("emotecraft_music.studio.local_empty") : tr("emotecraft_music.studio.local_no_match");
                 case SOURCE -> sourceMessage();
+                case NETEASE -> neteaseMessage();
                 case LINK -> tr("emotecraft_music.studio.link_prompt");
                 case HISTORY -> tr("emotecraft_music.studio.history_empty");
                 case QUEUE -> Component.empty();
-            }, tab == Tab.SOURCE && (searchError != null || sourceError != null) ? ERROR : MUTED);
+            }, (tab == Tab.SOURCE && sourceError != null || onlineTab() && onlineSearch().error != null) ? ERROR : MUTED);
         }
-        if (next.visible) {
-            if (!layout.compactHeight()) text(g, tr("emotecraft_music.studio.page_range", offset + 1, Math.min(offset + rows.size(), filtered.size()), filtered.size()),
+        if (resultCount() > 0 && next.visible) {
+            Component range = showingPlaylists()
+                    ? NeteaseAccountScreen.label("item_range", playlistOffset + offset + 1, playlistOffset + Math.min(offset + trackPageSize, resultCount()))
+                    : tr("emotecraft_music.studio.page_range", offset + 1, Math.min(offset + trackPageSize, resultCount()), resultCount());
+            if (!layout.compactHeight()) text(g, range,
                     bodyX + CONTENT_TEXT_INSET, pagerY + CONTROL_HEIGHT / 2f, MUTED, bodyWidth - 58);
-            int trackHeight = rows.size() * layout.rowHeight() - 3;
-            int thumb = Math.min(trackHeight, Math.max(8, trackHeight * rows.size() / filtered.size()));
-            int top = rowY + (trackHeight - thumb) * offset / StudioLayout.maxOffset(filtered.size(), rows.size());
+            if (StudioLayout.maxOffset(resultCount(), trackPageSize) == 0) return;
+            int trackHeight = trackPageSize * rowStride - 3;
+            int thumb = Math.min(trackHeight, Math.max(8, trackHeight * trackPageSize / resultCount()));
+            int top = rowY + Math.round((trackHeight - thumb) * displayedTrackOffset / StudioLayout.maxOffset(resultCount(), trackPageSize));
             g.fill(right - 3, rowY, right - 1, rowY + trackHeight, StudioSkin.modulate(StudioPalette.SEPARATOR));
             g.fill(right - 3, top, right - 1, top + thumb, StudioSkin.modulate(PRIMARY));
         }
@@ -824,11 +1187,12 @@ final class MusicScreen extends StudioWindow {
         if (!suggestionsVisible()) return;
         int top = suggestionTop();
         int width = suggestionWidth();
+        suggestionScrollPixels = Math.round(suggestionScroll.approach(suggestionViewport.offset(), StudioMotion.LIST_SCROLL) * suggestionRowHeight());
         boolean over = overSuggestions(mx, my);
         int hovered = over ? suggestionAt(my) : -1;
         if (over) obscureWidgetTooltips();
         g.nextStratum();
-        sprite(g, "search_history_popover", bodyX, top, width, suggestionPopupHeight());
+        StudioSkin.popover(g, suggestionX(), top, width, suggestionPopupHeight());
 
         int headerY = top + suggestionPadding();
         int rowsTop = suggestionRowsTop();
@@ -847,25 +1211,43 @@ final class MusicScreen extends StudioWindow {
         int deleteX = suggestionDeleteX();
         int rowHeight = suggestionRowHeight();
         int textX = left + 5;
-        for (int i = 0; i < searchSuggestions.size(); i++) {
-            int rowTop = rowsTop + i * rowHeight;
-            float center = rowTop + rowHeight / 2f;
-            boolean deleting = i == hovered && mx >= deleteX && mx < right;
-            boolean selected = i == selectedSuggestion;
-            boolean rowHovered = i == hovered && mx >= left && mx < deleteX;
-            StudioSkin.drawTinted(g, "search_history_block", left, rowTop, right - left, rowHeight - 1,
-                    selected ? SUGGESTION_SELECTED : rowHovered ? SUGGESTION_HOVER : SUGGESTION_BLOCK);
-            if (deleting) StudioSkin.drawTinted(g, "search_history_block", deleteX + 1, rowTop + 1,
-                    rowHeight - 2, rowHeight - 3, SUGGESTION_SELECTED);
-            text(g, Component.literal(searchSuggestions.get(i)), textX, center,
-                    selected ? PRIMARY : ON_SURFACE, deleteX - textX - 4);
-            int iconInset = (rowHeight - SUGGESTION_DELETE_SIZE) / 2;
-            StudioSkin.drawTinted(g, "delete", deleteX + iconInset, rowTop + iconInset,
-                    SUGGESTION_DELETE_SIZE, SUGGESTION_DELETE_SIZE, deleting ? ERROR : DISABLED);
-            if (deleting) {
-                offerTooltip(new StudioTooltip.Anchor(null, historyLabel("delete"), deleteX, top,
-                        rowHeight, suggestionPopupHeight(), false, !suggestionsAbove()));
+        int rowsRight = suggestionRowsRight();
+        int visibleRows = suggestionViewport.rows();
+        int listHeight = visibleRows * rowHeight;
+        int first = suggestionScrollPixels / rowHeight;
+        int end = Math.min(searchSuggestions.size(), (suggestionScrollPixels + listHeight + rowHeight - 1) / rowHeight);
+        g.enableScissor(left, rowsTop, rowsRight, rowsTop + listHeight);
+        try {
+            for (int i = first; i < end; i++) {
+                int rowTop = rowsTop + i * rowHeight - suggestionScrollPixels;
+                float center = rowTop + rowHeight / 2f;
+                boolean deleting = i == hovered && mx >= deleteX && mx < rowsRight;
+                boolean selected = i == suggestionViewport.selected();
+                boolean rowHovered = i == hovered && mx >= left && mx < deleteX;
+                StudioSkin.drawTinted(g, "search_history_block", left, rowTop, rowsRight - left, rowHeight - 1,
+                        selected ? SUGGESTION_SELECTED : rowHovered ? SUGGESTION_HOVER : SUGGESTION_BLOCK);
+                if (deleting) StudioSkin.drawTinted(g, "search_history_block", deleteX + 1, rowTop + 1,
+                        rowHeight - 2, rowHeight - 3, SUGGESTION_SELECTED);
+                text(g, Component.literal(searchSuggestions.get(i)), textX, center,
+                        selected ? PRIMARY : ON_SURFACE, deleteX - textX - 4);
+                int iconInset = (rowHeight - SUGGESTION_DELETE_SIZE) / 2;
+                StudioSkin.drawTinted(g, "delete", deleteX + iconInset, rowTop + iconInset,
+                        SUGGESTION_DELETE_SIZE, SUGGESTION_DELETE_SIZE, deleting ? ERROR : DISABLED);
+                if (deleting) {
+                    offerTooltip(new StudioTooltip.Anchor(null, historyLabel("delete"), deleteX, top,
+                            rowHeight, suggestionPopupHeight(), false, !suggestionsAbove()));
+                }
             }
+        } finally {
+            g.disableScissor();
+        }
+        int maxOffset = suggestionViewport.maxOffset();
+        if (maxOffset > 0) {
+            int height = visibleRows * rowHeight - 1;
+            int thumb = Math.max(6, height * visibleRows / searchSuggestions.size());
+            int thumbY = rowsTop + Math.round((height - thumb) * suggestionScrollPixels / (float) (maxOffset * rowHeight));
+            g.fill(right - 2, rowsTop, right, rowsTop + height, StudioSkin.modulate(DIVIDER));
+            g.fill(right - 2, thumbY, right, thumbY + thumb, StudioSkin.modulate(StudioPalette.SECONDARY));
         }
     }
 
@@ -896,10 +1278,19 @@ final class MusicScreen extends StudioWindow {
         if (source == null) return tr(sources == null || sources.entries().isEmpty()
                 ? "emotecraft_music.source.empty_prompt" : "emotecraft_music.source.select_prompt");
         if (!source.canSearch()) return tr("emotecraft_music.source.resolve_prompt");
-        if (searching) return tr("emotecraft_music.studio.looking");
-        if (searchError != null) return searchError;
-        if (!submittedSearch.isEmpty()) return tr("emotecraft_music.studio.search_empty");
+        if (customSearch.searching) return tr("emotecraft_music.studio.looking");
+        if (customSearch.error != null) return customSearch.error;
+        if (!customSearch.submitted.isEmpty()) return tr("emotecraft_music.studio.search_empty");
         return tr(source.searchable() ? "emotecraft_music.studio.search_prompt" : "emotecraft_music.source.catalog_hint");
+    }
+
+    private Component neteaseMessage() {
+        if (!NeteaseMusic.supported()) return tr("emotecraft_music.netease.unsupported");
+        var search = onlineSearch();
+        if (search.searching) return tr("emotecraft_music.studio.looking");
+        if (search.error != null) return search.error;
+        if (showingPlaylists()) return NeteaseAccountScreen.label(search.submitted.isEmpty() ? "playlist_keyword" : "playlist_search_empty");
+        return tr(neteaseSearch.submitted.isEmpty() ? "emotecraft_music.studio.search_prompt" : "emotecraft_music.studio.search_empty");
     }
 
     @Override public void onClose() { dismiss(() -> minecraft.gui.setScreen(null)); }
@@ -909,7 +1300,7 @@ final class MusicScreen extends StudioWindow {
     private String tabIcon() {
         return switch (tab) {
             case LOCAL -> "local";
-            case SOURCE -> "online";
+            case SOURCE, NETEASE -> "online";
             case LINK -> LINK_ICON;
             case HISTORY -> "history";
             case QUEUE -> "rail_queue";
@@ -926,7 +1317,7 @@ final class MusicScreen extends StudioWindow {
         boolean showIcon = space >= content + 42;
         int start = rowY + Math.max(0, (space - content - (showIcon ? 38 : 0)) / 2);
         if (showIcon) {
-            if (searching && tab == Tab.SOURCE) StudioMotion.activity(g, middle - 8, start + 13);
+            if (onlineTab() && onlineSearch().searching) StudioMotion.activity(g, middle - 8, start + 13);
             else if (tab == Tab.LINK && color != ERROR)
                 StudioSkin.drawTinted(g, tabIcon(), middle - 15, start, 30, 30, (MUTED & 0x00ffffff) | 0xa3000000);
             else StudioSkin.draw(g, color == ERROR ? "warning" : tabIcon(), middle - 15, start, 30, 30, .64f);
@@ -943,12 +1334,32 @@ final class MusicScreen extends StudioWindow {
     private int playerRight() { return volume.getX() - GAP; }
 
     @Override protected boolean clickWindow(MouseButtonEvent event, boolean doubleClick) {
+        if (providerExpanded) {
+            if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+                var home = navigation.get(navigationIndex(providerTab));
+                if (home.isMouseOver(event.x(), event.y()) || providerArrow.isMouseOver(event.x(), event.y())) {
+                    closeProviderMenu();
+                    return super.clickWindow(event, doubleClick);
+                }
+            }
+            for (var item : providerMenu) {
+                if (item.isMouseOver(event.x(), event.y())) {
+                    item.mouseClicked(event, doubleClick);
+                    return true;
+                }
+            }
+            if (event.x() < providerMenuX || event.x() >= providerMenuX + providerMenuWidth
+                    || event.y() < providerMenuY || event.y() >= providerMenuY + providerMenuHeight()) {
+                closeProviderMenu();
+            }
+            return true;
+        }
         if (overSuggestions(event.x(), event.y())) {
             if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
                 int index = suggestionAt(event.y());
                 double mx = event.x();
                 if (index >= 0) {
-                    if (mx >= suggestionDeleteX() && mx < suggestionRight()) deleteSuggestion(index);
+                    if (mx >= suggestionDeleteX() && mx < suggestionRowsRight()) deleteSuggestion(index);
                     else if (mx >= suggestionLeft() && mx < suggestionDeleteX()) chooseSuggestion(index);
                 } else if (event.y() >= suggestionTop() + suggestionPadding() && event.y() < suggestionRowsTop()
                         && mx >= suggestionClearX() && mx < suggestionRight()) {
@@ -957,8 +1368,8 @@ final class MusicScreen extends StudioWindow {
             }
             return true;
         }
-        boolean onSearch = tab == Tab.SOURCE && input != null && event.x() >= bodyX
-                && event.x() < bodyX + suggestionWidth() && event.y() >= searchY && event.y() < searchY + CONTROL_HEIGHT;
+        boolean onSearch = onlineTab() && input != null && event.x() >= suggestionX()
+                && event.x() < suggestionX() + suggestionWidth() && event.y() >= searchY && event.y() < searchY + CONTROL_HEIGHT;
         if (onSearch && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             suggestionsDismissed = false;
             refreshSuggestions();
@@ -966,6 +1377,10 @@ final class MusicScreen extends StudioWindow {
             return true;
         }
         if (!onSearch) dismissSuggestions();
+        if (trackPageSize > 0 && (event.y() < rowY || event.y() >= trackViewportBottom())) {
+            for (var row : rows) if (row.isMouseOver(event.x(), event.y())) return true;
+            for (var action : rowActions) if (action.isMouseOver(event.x(), event.y())) return true;
+        }
         if (super.clickWindow(event, doubleClick)) return true;
         var playback = music.playback(minecraft);
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT || playback == null) return false;
@@ -1036,6 +1451,7 @@ final class MusicScreen extends StudioWindow {
 
     private enum Tab {
         LOCAL(tr("emotecraft_music.studio.local"), tr("emotecraft_music.studio.local_library"), tr("emotecraft_music.studio.filter"), tr("emotecraft_music.studio.browse")), SOURCE(tr("emotecraft_music.source.tab"), tr("emotecraft_music.source.title"), tr("emotecraft_music.studio.keyword"), tr("emotecraft_music.studio.search")),
+        NETEASE(tr("emotecraft_music.netease.tab"), tr("emotecraft_music.netease.title"), tr("emotecraft_music.studio.keyword"), tr("emotecraft_music.studio.search")),
         LINK(tr("emotecraft_music.studio.link"), tr("emotecraft_music.studio.link_title"), tr("emotecraft_music.studio.link_hint"), tr("emotecraft_music.studio.play")), HISTORY(tr("emotecraft_music.studio.history"), tr("emotecraft_music.studio.history_title"), Component.empty(), tr("emotecraft_music.studio.clear")),
         QUEUE(tr("emotecraft_music.actions.queue_short"), tr("emotecraft_music.queue.title"), Component.empty(), Component.empty());
         final Component label, title, hint, action;
@@ -1047,7 +1463,7 @@ final class MusicScreen extends StudioWindow {
         }
     }
 
-    private enum Kind { PRIMARY, OUTLINE, ROW, NAV, TEXT, TRANSPORT, PAUSE, PREVIOUS, NEXT, CLEAR_FILTER }
+    private enum Kind { PRIMARY, OUTLINE, ROW, NAV, PROVIDER_NAV, PROVIDER_ARROW, PROVIDER_CHOICE, TEXT, TRANSPORT, PAUSE, PREVIOUS, NEXT, CLEAR_FILTER, NETEASE_ACCOUNT, NETEASE_COLLECTION, NETEASE_MORE }
 
     private final class StudioButton extends AbstractButton {
         private final Kind kind;
@@ -1055,6 +1471,10 @@ final class MusicScreen extends StudioWindow {
         private final StudioMotion.Control motion = new StudioMotion.Control();
         private boolean selected, followedByRow;
         private TrackSource track;
+        private NeteaseMusic.Playlist playlist;
+        private NeteaseLibraryView.Row neteaseRow;
+        private MusicText.TrackCaption trackCaption;
+        private String navIcon;
 
         StudioButton(int x, int y, int w, int h, Component label, Kind kind, Runnable action) {
             super(x, y, w, h, label);
@@ -1083,8 +1503,9 @@ final class MusicScreen extends StudioWindow {
         protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float delta) {
             float alpha = StudioSkin.alpha();
             long changed = kind == Kind.ROW ? Math.max(tabChanged, listChanged) : tabChanged;
-            boolean inContent = kind == Kind.ROW || getY() == searchY
-                    || this == addTrack || this == importPlaylist || this == manageSources;
+            boolean inContent = kind == Kind.ROW || (kind != Kind.PROVIDER_CHOICE && getY() == searchY)
+                    || this == addTrack || this == importPlaylist || this == manageSources
+                    || this == neteaseAccount || this == neteasePlaylists;
             if (inContent && !StudioMotion.reduced()) {
                 StudioSkin.opacity(alpha * (.42f + .58f * StudioMotion.ease(StudioMotion.elapsed(changed, 180_000_000L))));
             }
@@ -1130,15 +1551,45 @@ final class MusicScreen extends StudioWindow {
                         StudioNanoVG.SMALL);
                 return;
             }
+            if (kind == Kind.NETEASE_MORE) {
+                motion.overlay(g, x, y, w, h, hot, focused);
+                for (int i = -1; i <= 1; i++) {
+                    int dotX = x + w / 2 - 1 + i * 4, dotY = y + h / 2 - 1;
+                    g.fill(dotX, dotY, dotX + 2, dotY + 2, StudioSkin.modulate(hot || focused ? PRIMARY : MUTED));
+                }
+                return;
+            }
+            if (kind == Kind.NETEASE_ACCOUNT || kind == Kind.NETEASE_COLLECTION) {
+                boolean account = kind == Kind.NETEASE_ACCOUNT;
+                if (!account) sprite(g, "nav_selected", x, y, w, h);
+                motion.overlay(g, x, y, w, h, hot, focused);
+                int icon = Math.min(16, h - 2);
+                int iconY = y + (h - icon) / 2;
+                var profile = currentNeteaseAccount;
+                if (account) StudioTrackArtwork.drawNetease(g, profile == null ? "" : profile.avatar(), x + 4, iconY, icon, true, "account");
+                else StudioSkin.drawTinted(g, "rail_library", x + 5, iconY, icon, icon, PRIMARY);
+                Component caption = account ? profile == null ? NeteaseAccountScreen.label("sign_in")
+                        : Component.literal(profile.displayName()) : getMessage();
+                if (!account) StudioSkin.drawTinted(g, "next", x + w - 14, y + (h - 10) / 2, 10, 10, PRIMARY);
+                text(g, caption, x + icon + 8, labelY, active ? account ? ON_SURFACE : PRIMARY : DISABLED,
+                        w - icon - (account ? 12 : 23), StudioNanoVG.SMALL);
+                return;
+            }
             if (kind == Kind.ROW) {
                 if (selected) sprite(g, "nav_selected", x, y, w, h);
-                if (followedByRow)
-                    g.fill(x + 30, y + h + 1, x + w - 7, y + h + 2, StudioSkin.modulate(DIVIDER));
+                if (followedByRow) {
+                    if (neteaseRow != null) NeteaseLibraryView.divider(g, x, y, w, h);
+                    else g.fill(x + (neteaseRow == null ? 14 + StudioTrackArtwork.rowSize(h) : 12 + Math.min(22, h - 3)), y + h + 1, x + w - 7, y + h + 2, StudioSkin.modulate(DIVIDER));
+                }
                 motion.overlay(g, x, y, w, h, hot, focused);
+                if (neteaseRow != null) {
+                    neteaseRow.draw(g, x, y, w, h, active, selected, false);
+                    return;
+                }
                 int iconY = y + (h - ICON_SIZE) / 2;
-                StudioTrackArtwork.draw(g, track, x + 7, y + (h - StudioTrackArtwork.ROW_SIZE) / 2,
-                        StudioTrackArtwork.ROW_SIZE, selected);
-                int titleX = x + 30;
+                int artSize = StudioTrackArtwork.rowSize(h);
+                StudioTrackArtwork.draw(g, track, x + 7, y + (h - artSize) / 2, artSize, selected);
+                int titleX = x + 14 + artSize;
                 int trailingEdge = x + w - 7;
                 int titleEnd = trailingEdge;
                 if (selected) {
@@ -1152,24 +1603,49 @@ final class MusicScreen extends StudioWindow {
                     sprite(g, "play", iconX, iconY, ICON_SIZE, ICON_SIZE);
                     titleEnd = iconX - GAP;
                 }
-                text(g, getMessage(), titleX, labelY, active || selected ? ON_SURFACE : DISABLED, titleEnd - titleX);
+                if (trackCaption != null) StudioTrackArtwork.drawCaption(g, trackCaption, titleX, y + h / 2f,
+                        titleEnd - titleX, h, active || selected ? ON_SURFACE : DISABLED);
+                return;
+            }
+            if (kind == Kind.PROVIDER_ARROW) {
+                motion.overlay(g, x, y, w, h, hot, focused);
+                int markX = x + w - NAV_TRAILING_INSET;
+                int markY = y + (h - NAV_MARK_SIZE) / 2;
+                float half = NAV_MARK_SIZE / 2f;
+                var pose = g.pose();
+                pose.pushMatrix();
+                try {
+                    pose.rotateAbout((float) Math.PI * providerReveal, markX + half, markY + half);
+                    StudioSkin.drawTinted(g, "nav_expand", markX, markY, NAV_MARK_SIZE, NAV_MARK_SIZE,
+                            providerExpanded || isProvider(tab) ? PRIMARY : MUTED);
+                } finally {
+                    pose.popMatrix();
+                }
+                return;
+            }
+            if (kind == Kind.PROVIDER_NAV || kind == Kind.PROVIDER_CHOICE) {
+                boolean choice = kind == Kind.PROVIDER_CHOICE;
+                if (choice && selected) sprite(g, "nav_selected", x, y, w, h);
+                motion.overlay(g, x, y, w, h, hot, focused);
+                int ink = selected ? PRIMARY : ON_SURFACE;
+                boolean leadingIcon = choice || layout.rail();
+                if (leadingIcon) drawNavIcon(g, x, y, h, selected);
+                if (choice && selected) {
+                    StudioSkin.drawTinted(g, "nav_check", x + w - NAV_TRAILING_INSET,
+                            y + (h - NAV_MARK_SIZE) / 2, NAV_MARK_SIZE, NAV_MARK_SIZE, PRIMARY);
+                }
+                int left = x + (leadingIcon ? NAV_LABEL_INSET : 2);
+                int labelWidth = x + w - (choice ? NAV_TRAILING_INSET : 0) - left;
+                drawProviderLabel(g, left, labelY, labelWidth, ink, !leadingIcon);
                 return;
             }
             if (kind == Kind.NAV || kind == Kind.TEXT) {
                 motion.overlay(g, x, y, w, h, hot, focused);
-                if (kind != Kind.TEXT && layout.rail()) {
-                    int index = navigation.indexOf(this);
-                    String icon = switch (index) {
-                        case 0 -> "rail_library";
-                        case 1 -> "rail_source";
-                        case 2 -> LINK_ICON;
-                        case 3 -> "rail_history";
-                        default -> "rail_queue";
-                    };
-                    StudioSkin.drawTinted(g, icon, x + 8, y + (h - ICON_SIZE) / 2, ICON_SIZE, ICON_SIZE,
-                            selected ? PRIMARY : MUTED);
+                if (kind == Kind.NAV && layout.rail()) {
+                    Tab target = NAV_TABS.get(navigation.indexOf(this));
+                    drawNavIcon(g, x, y, h, selected);
                     int labelEnd = x + w - 6;
-                    int count = index == Tab.QUEUE.ordinal() ? music.queue().size() : 0;
+                    int count = target == Tab.QUEUE ? music.queue().size() : 0;
                     if (count > 0) {
                         String value = count > 99 ? "99+" : Integer.toString(count);
                         var type = StudioNanoVG.get();
@@ -1177,7 +1653,7 @@ final class MusicScreen extends StudioWindow {
                         type.draw(g, value, countX, labelY, MUTED, StudioNanoVG.SMALL);
                         labelEnd = countX - 3;
                     }
-                    text(g, getMessage(), x + 30, labelY, selected ? PRIMARY : ON_SURFACE, labelEnd - x - 30);
+                    text(g, getMessage(), x + NAV_LABEL_INSET, labelY, selected ? PRIMARY : ON_SURFACE, labelEnd - x - NAV_LABEL_INSET);
                 } else centered(g, x, labelY, w, selected ? PRIMARY : ON_SURFACE);
                 return;
             }
@@ -1185,6 +1661,47 @@ final class MusicScreen extends StudioWindow {
             StudioSkin.control(g, x, y, w, h, active, filled);
             motion.overlay(g, x, y, w, h, hot, focused);
             centered(g, x, labelY, w, filled ? ON_PRIMARY : active ? ON_SURFACE : DISABLED);
+        }
+
+        private void drawProviderLabel(GuiGraphicsExtractor g, int left, float centerY, int width, int ink, boolean centered) {
+            var type = StudioNanoVG.get();
+            String label = StudioTypography.separateScripts(getMessage().getString());
+            if (width <= 0) return;
+            float labelWidth = type.width(label, StudioNanoVG.BODY);
+            if (labelWidth <= width) {
+                type.draw(g, label, centered ? left + (width - labelWidth) / 2f : left,
+                        centerY, ink, StudioNanoVG.BODY);
+                return;
+            }
+            var lines = type.wrap(label, width, StudioNanoVG.SMALL, 2);
+            for (int i = 0; i < lines.size(); i++) {
+                var line = lines.get(i);
+                float labelX = centered ? left + (width - type.width(line, StudioNanoVG.SMALL)) / 2f : left;
+                type.draw(g, line, labelX, centerY + (i - (lines.size() - 1) / 2f) * StudioNanoVG.SMALL,
+                        ink, StudioNanoVG.SMALL);
+            }
+        }
+
+        private void drawNavIcon(GuiGraphicsExtractor g, int x, int y, int height, boolean emphasized) {
+            int ink = emphasized ? PRIMARY : MUTED;
+            int iconY = y + (height - ICON_SIZE) / 2;
+            if (kind == Kind.PROVIDER_CHOICE) {
+                StudioSkin.drawTinted(g, navIcon, x + PROVIDER_CHOICE_ICON_INSET, iconY, ICON_SIZE, ICON_SIZE, ink);
+                return;
+            }
+            // Leftmost stroke in each 24-unit mask, including its round cap.
+            float strokeLeft = switch (navIcon) {
+                case "rail_library" -> 2.5f;
+                case "rail_source" -> 4f;
+                default -> 3f;
+            };
+            // Match the first title glyph's visible edge, including its small side bearing.
+            float iconOffset = .65f - strokeLeft * ICON_SIZE / 24f;
+            var pose = g.pose();
+            pose.pushMatrix();
+            pose.translate(iconOffset, 0);
+            StudioSkin.drawTinted(g, navIcon, MusicScreen.this.x + layout.inset(), iconY, ICON_SIZE, ICON_SIZE, ink);
+            pose.popMatrix();
         }
 
         private void centered(GuiGraphicsExtractor g, int x, float y, int width, int color) {

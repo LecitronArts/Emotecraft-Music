@@ -1,0 +1,39 @@
+// Install only at build time. The published JAR has the complete locked dependency tree.
+def npmInput = layout.projectDirectory.dir('gradle/netease')
+def npmTree = layout.buildDirectory.dir('netease-npm')
+def stageNetease = tasks.register('stageNeteaseDependencies') {
+    inputs.files(npmInput.file('package.json'), npmInput.file('package-lock.json'))
+    outputs.dir(npmTree)
+    doLast {
+        def destination = npmTree.get().asFile
+        copy { from(npmInput); include 'package*.json'; into(destination) }
+        def command = System.getProperty('os.name').startsWith('Windows') ? ['cmd.exe', '/d', '/c', 'npm.cmd'] : ['npm']
+        def process = new ProcessBuilder(command + ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--bin-links=false'] +
+                (gradle.startParameter.offline ? ['--offline'] : [])).directory(destination).inheritIO().start()
+        if (process.waitFor() != 0) throw new GradleException('Could not stage locked NetEase dependencies.')
+    }
+}
+def neteaseZip = tasks.register('bundledNeteaseRuntime', Zip) {
+    dependsOn stageNetease
+    from(npmTree.map { it.dir('node_modules') }) { into 'node_modules'; exclude '.package-lock.json' }
+    from('src/main/netease/netease-worker.cjs')
+    archiveFileName = 'netease-runtime.zip'
+    destinationDirectory = layout.buildDirectory.dir('bundled-netease/emotecraftmusic/runtime/netease')
+    reproducibleFileOrder = true
+    preserveFileTimestamps = false
+}
+tasks.named('processResources') {
+    from(neteaseZip.flatMap { it.archiveFile }) { into 'emotecraftmusic/runtime/netease' }
+}
+tasks.named('jar') { exclude 'emotecraftmusic/runtime/netease/**' }
+tasks.named('bundledModJar') {
+    from(neteaseZip.flatMap { it.archiveFile }) { into 'emotecraftmusic/runtime/netease' }
+}
+
+// Replays a confirmed QR with a stubbed transport; never contacts NetEase.
+def workerSmoke = tasks.register('neteaseWorkerSmoke', Exec) {
+    dependsOn stageNetease
+    commandLine 'node', file('src/test/netease/confirmed-qr.cjs'),
+            file('src/main/netease/netease-worker.cjs'), npmTree.get().asFile
+}
+tasks.named('check') { dependsOn workerSmoke }

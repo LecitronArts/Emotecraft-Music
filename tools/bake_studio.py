@@ -73,10 +73,10 @@ def segment_distance(x, y, a, b):
     return math.hypot(x - a[0] - dx * t, y - a[1] - dy * t)
 
 
-def icon(name, lines=(), rings=(), dots=(), color=(85, 81, 86)):
+def icon(name, lines=(), rings=(), dots=(), color=(85, 81, 86), stroke=.8):
     def pixel(x, y):
-        d = min([100] + [segment_distance(x, y, a, b)-.8 for line in lines for a, b in zip(line, line[1:])]
-                + [abs(math.hypot(x-cx,y-cy)-r)-.8 for cx,cy,r in rings]
+        d = min([100] + [segment_distance(x, y, a, b)-stroke for line in lines for a, b in zip(line, line[1:])]
+                + [abs(math.hypot(x-cx,y-cy)-r)-stroke for cx,cy,r in rings]
                 + [math.hypot(x-cx,y-cy)-r for cx,cy,r in dots])
         return *color, round(255*coverage(d))
     png(name, 24, 24, pixel)
@@ -186,6 +186,9 @@ tile('slider_track', (90, 77, 86, 53), 2, size=(14, 6))
 tile('slider_fill', (175, 52, 83, 255), 2, size=(14, 6))
 tile('slider_knob', (255, 255, 255, 255), 5, (121, 103, 114, 110), size=(14, 14))
 icon('dot', dots=[(12,12,10)], color=(181,50,85))
+icon('nav_expand', [[(5,9),(12,16),(19,9)]], color=(255,255,255), stroke=1.6)
+icon('nav_collapse', [[(5,15),(12,8),(19,15)]], color=(255,255,255), stroke=1.6)
+icon('nav_check', [[(4,12),(10,18),(20,7)]], color=(255,255,255), stroke=1.6)
 icon('note', [[(10,16),(10,7),(18,5),(18,14)]], dots=[(8,17,2.5),(16,15,2.5)])
 studio_delete()
 icon('close', [[(8,8),(16,16)],[(8,16),(16,8)]])
@@ -199,7 +202,9 @@ icon('local', [[(4,8),(10,8),(12,10),(20,10),(20,18),(4,18),(4,8)]])
 icon('link', [[(9,15),(6,17),(3,14),(3,11),(8,6),(11,6),(13,8)],[(11,16),(13,18),(16,18),(21,13),(21,10),(18,7),(15,9)],[(8,15),(16,9)]])
 icon('history', [[(12,7),(12,12),(15,14)]], [(12,12,8)])
 icon('queue', [[(9,y),(19,y)] for y in (7,12,17)], dots=[(5,y,1) for y in (7,12,17)])
-icon('online', [[(4,12),(20,12)],[(12,4),(9,9),(9,15),(12,20)],[(12,4),(15,9),(15,15),(12,20)]], [(12,12,8)])
+globe_lines = [[(4,12),(20,12)],[(12,4),(9,9),(9,15),(12,20)],[(12,4),(15,9),(15,15),(12,20)]]
+icon('online', globe_lines, [(12,12,8)])
+icon('nav_globe', globe_lines, [(12,12,8)], color=(255,255,255), stroke=1)
 icon('account', [[(5,19),(6,16),(9,14),(15,14),(18,16),(19,19)]], [(12,8,3.2)])
 icon('charts', [[(6,17),(6,12)],[(12,17),(12,6)],[(18,17),(18,9)]])
 icon('volume', [[(4,10),(7,10),(11,6),(11,18),(7,14),(4,14),(4,10)],[(14,9),(16,12),(14,15)],[(17,6),(20,12),(17,18)]])
