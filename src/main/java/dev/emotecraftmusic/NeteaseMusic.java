@@ -23,7 +23,7 @@ final class NeteaseMusic implements AutoCloseable {
     private static final String EXPIRED = "emotecraft_music.netease.expired";
     private static final int MAX_RESPONSE = 256 * 1024;
     private static final String RESOURCE = "/emotecraftmusic/runtime/netease/netease-runtime.zip";
-    private final BundledExecutable node;
+    private final RuntimeSetup runtime;
     private final NeteaseSessionStore sessionStore;
     private Path workerRoot;
     private boolean closed;
@@ -166,6 +166,18 @@ final class NeteaseMusic implements AutoCloseable {
         return readTracks(result.get("rows"));
     }
 
+    List<TrackSource> allPlaylistSongs(Playlist playlist, boolean publicPlaylist) throws IOException, InterruptedException {
+        var session = publicPlaylist ? null : requiredSession();
+        List<TrackSource> tracks = new ArrayList<>();
+        for (int offset = 0; offset < playlist.count(); offset += PLAYLIST_PAGE_SIZE) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            var result = publicPlaylist ? request("playlist-songs", playlist.id(), null, offset).getAsJsonObject()
+                    : accountRequest("playlist-songs", playlist.id(), session, offset);
+            tracks.addAll(readTracks(result.get("rows")));
+        }
+        return List.copyOf(tracks);
+    }
+
     private Session requiredSession() throws IOException {
         var current = session;
         if (current == null) throw expired();
@@ -190,11 +202,19 @@ final class NeteaseMusic implements AutoCloseable {
     private static MusicText.Failure expired() { return new MusicText.Failure(EXPIRED); }
 
     NeteaseMusic(Path config) {
-        sessionStore = new NeteaseSessionStore(config.toAbsolutePath().resolve("netease-session.dat"));
-        node = new BundledExecutable(config.resolve("runtime"), "node", "node-v[0-9.]+-win-x64\\.exe");
+        this(config, new RuntimeSetup(config.resolve("runtime")));
     }
 
-    static boolean supported() { return BundledExecutable.windowsX64(); }
+    NeteaseMusic(Path config, RuntimeSetup runtime) {
+        sessionStore = new NeteaseSessionStore(config.toAbsolutePath().resolve("netease-session.dat"));
+        this.runtime = runtime;
+    }
+
+    static boolean supported() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String arch = System.getProperty("os.arch", "");
+        return os.startsWith("windows") && ("amd64".equalsIgnoreCase(arch) || "x86_64".equalsIgnoreCase(arch));
+    }
 
     boolean verifyRuntime() throws IOException, InterruptedException { return request("verify", "").getAsBoolean(); }
 
@@ -250,10 +270,13 @@ final class NeteaseMusic implements AutoCloseable {
 
     private JsonElement request(String action, String value, String token, int offset) throws IOException, InterruptedException {
         if (!supported()) throw new MusicText.Failure("emotecraft_music.netease.unsupported");
+        String node;
+        try { node = runtime.executable(RuntimeSetup.Tool.NODE); }
+        catch (IOException e) { throw new MusicText.Failure(e, "emotecraft_music.source.script_runtime"); }
         Process process = null;
         try {
             Path root = workerRoot();
-            var builder = new ProcessBuilder(node.executable(), root.resolve("netease-worker.cjs").toString())
+            var builder = new ProcessBuilder(node, root.resolve("netease-worker.cjs").toString())
                     .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
             builder.environment().keySet().removeIf(key -> key.toUpperCase(java.util.Locale.ROOT).startsWith("NODE_")
                     || key.toUpperCase(java.util.Locale.ROOT).startsWith("DOTENV_") || key.equalsIgnoreCase("ENABLE_RANDOM_CN_IP"));

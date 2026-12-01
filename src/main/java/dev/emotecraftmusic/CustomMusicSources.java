@@ -53,9 +53,7 @@ final class CustomMusicSources {
                 case INITIALIZATION -> "Custom source did not register a valid LX musicUrl resolver.";
                 case EXECUTION -> "Custom source script failed.";
                 case LIMIT -> "Custom source exceeded its execution or data limits.";
-                case RUNTIME -> BundledExecutable.windowsX64()
-                        ? "Could not start the bundled Node.js runtime. Use the complete release JAR and check that the runtime cache is writable."
-                        : "The source worker needs a working Node.js 22 or newer on PATH.";
+                case RUNTIME -> "Could not start Node.js. Open runtime setup with /emusic runtime.";
             } + (line > 0 ? " (line " + line + ")" : ""));
             this.kind = kind;
             this.line = line;
@@ -83,12 +81,15 @@ final class CustomMusicSources {
     private static final List<String> QUALITIES = List.of("128k", "320k", "flac", "flac24bit");
     private final Path directory;
 
-    private final BundledExecutable node;
+    private final RuntimeSetup runtime;
 
     CustomMusicSources(Path directory) {
+        this(directory, new RuntimeSetup(directory.toAbsolutePath().resolveSibling("runtime")));
+    }
+
+    CustomMusicSources(Path directory, RuntimeSetup runtime) {
         this.directory = Objects.requireNonNull(directory);
-        node = new BundledExecutable(directory.toAbsolutePath().resolveSibling("runtime"),
-                "node", "node-v[0-9]+\\.[0-9]+\\.[0-9]+-win-x64\\.exe");
+        this.runtime = Objects.requireNonNull(runtime);
     }
 
     synchronized List<Source> list() throws IOException {
@@ -379,7 +380,7 @@ final class CustomMusicSources {
         byte[] bytes = readFile(scriptPath(id), MAX_SCRIPT_BYTES);
         if (!digest(bytes).equals(id)) throw new IOException("Custom source script changed on disk; re-import it before use.");
         String script = decode(bytes);
-        return LxScriptRuntime.execute(node, script, header(script, entry.source().name()), action);
+        return LxScriptRuntime.execute(runtime, script, header(script, entry.source().name()), action);
     }
 
     private static Entry inspect(String id, JsonObject metadata, JsonElement initialization) throws IOException {

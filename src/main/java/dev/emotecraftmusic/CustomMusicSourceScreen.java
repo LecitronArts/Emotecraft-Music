@@ -215,9 +215,7 @@ final class CustomMusicSourceScreen extends StudioWindow {
             pending = null;
             failed = exception != null || result.refreshError() != null;
             if (exception instanceof CustomMusicSources.ScriptException script) {
-                var reason = label(script.kind() == CustomMusicSources.ScriptException.Kind.RUNTIME
-                        && BundledExecutable.windowsX64() ? "script_runtime_bundled"
-                        : "script_" + script.kind().name().toLowerCase(Locale.ROOT));
+                var reason = label("script_" + script.kind().name().toLowerCase(Locale.ROOT));
                 status = script.line() > 0 ? label("script_line", script.line(), reason) : reason;
             } else if (exception != null) status = MusicText.failure(exception, label(errorKey));
             else {

@@ -25,11 +25,6 @@ def neteaseZip = tasks.register('bundledNeteaseRuntime', Zip) {
 tasks.named('processResources') {
     from(neteaseZip.flatMap { it.archiveFile }) { into 'emotecraftmusic/runtime/netease' }
 }
-tasks.named('jar') { exclude 'emotecraftmusic/runtime/netease/**' }
-tasks.named('bundledModJar') {
-    from(neteaseZip.flatMap { it.archiveFile }) { into 'emotecraftmusic/runtime/netease' }
-}
-
 // Replays a confirmed QR with a stubbed transport; never contacts NetEase.
 def workerSmoke = tasks.register('neteaseWorkerSmoke', Exec) {
     dependsOn stageNetease

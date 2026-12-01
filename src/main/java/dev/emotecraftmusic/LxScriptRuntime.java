@@ -68,19 +68,19 @@ final class LxScriptRuntime {
         JsonObject request(String url, JsonElement options, long deadline) throws IOException, InterruptedException;
     }
 
-    static JsonElement execute(BundledExecutable node, String script, JsonObject metadata, Action action) throws IOException, InterruptedException {
-        return execute(node, script, metadata, action, LxScriptRuntime::request);
+    static JsonElement execute(RuntimeSetup runtime, String script, JsonObject metadata, Action action) throws IOException, InterruptedException {
+        return execute(runtime, script, metadata, action, LxScriptRuntime::request);
     }
 
-    static JsonElement execute(BundledExecutable node, String script, JsonObject metadata, Action action,
+    static JsonElement execute(RuntimeSetup runtime, String script, JsonObject metadata, Action action,
                                RequestHandler handler) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         if (!RUN_SLOTS.tryAcquire()) throw new IOException("Too many custom source scripts are running.");
-        try { return executeWithSlot(node, script, metadata, action, handler); }
+        try { return executeWithSlot(runtime, script, metadata, action, handler); }
         finally { RUN_SLOTS.release(); }
     }
 
-    private static JsonElement executeWithSlot(BundledExecutable node, String script, JsonObject metadata, Action action,
+    private static JsonElement executeWithSlot(RuntimeSetup runtime, String script, JsonObject metadata, Action action,
                                                RequestHandler handler)
             throws IOException, InterruptedException {
         var path = Files.createTempFile("emusic-lx-", ".cjs");
@@ -90,7 +90,7 @@ final class LxScriptRuntime {
                 Files.copy(resource, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
             String executable;
-            try { executable = BundledExecutable.windowsX64() ? node.executable() : "node"; }
+            try { executable = runtime.executable(RuntimeSetup.Tool.NODE); }
             catch (IOException e) { throw new ScriptException(Kind.RUNTIME, 0); }
             var builder = new ProcessBuilder(executable, "--permission", "--allow-fs-read=" + path,
                     "--max-old-space-size=64", path.toString()).redirectError(ProcessBuilder.Redirect.DISCARD);

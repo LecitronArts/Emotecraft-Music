@@ -27,7 +27,8 @@ final class NeteasePlaylistScreen extends StudioListPanel {
     private List<TrackSource> songs = List.of();
     private int page, row, requestedPage;
     private boolean loaded, more;
-    private Component error;
+    private Component error, playbackStatus;
+    private boolean playbackFailed;
     private final boolean publicPlaylist;
     NeteasePlaylistScreen(Screen parent, MusicMod music, NeteaseMusic.Playlist playlist) {
         this(parent, music, playlist, false);
@@ -74,6 +75,11 @@ final class NeteasePlaylistScreen extends StudioListPanel {
                 if (pagerFocus != 0) setInitialFocus(retry);
             }
             return;
+        }
+        if (playlist != null && loaded && !loading() && playlist.count() > 0) {
+            button(tr("emotecraft_music.queue.play_playlist"), left + span - 86,
+                    top + (headerHeight - 20) / 2, 86,
+                    () -> music.confirmPlaylist(minecraft, this, this::playWholePlaylist));
         }
         if (loading() || !loaded || visibleRows == 0) return;
         int size = size();
@@ -208,6 +214,22 @@ final class NeteasePlaylistScreen extends StudioListPanel {
         }, this::failed);
     }
 
+    private void playWholePlaylist() {
+        var player = minecraft.player;
+        playbackStatus = null;
+        load(() -> provider.allPlaylistSongs(playlist, publicPlaylist), tracks -> {
+            if (player == null || minecraft.player != player) return;
+            music.playPlaylist(minecraft, tracks, this::reportPlayback);
+        }, failure -> reportPlayback(MusicText.failure(failure, label("unavailable")), true));
+        rebuildWidgets();
+    }
+
+    private void reportPlayback(Component status, boolean failed) {
+        playbackStatus = status;
+        playbackFailed = failed;
+        if (failed && minecraft.player != null) minecraft.gui.chatListener().handleSystemMessage(status, false);
+    }
+
     private void ready(int target, boolean next) {
         pageArrival.snap(loaded ? Integer.compare(target, page) * 12 : 0);
         row = target < page ? lastRow() : 0;
@@ -253,12 +275,12 @@ final class NeteasePlaylistScreen extends StudioListPanel {
         else StudioTrackArtwork.drawNetease(g, account == null ? "" : account.avatar(), left, artY,
                 artwork, account != null, account == null ? "rail_library" : "account");
         int titleX = left + artwork + 10;
-        int titleWidth = left + span - titleX;
+        int titleWidth = left + span - titleX - (playlist != null && loaded && !loading() && error == null && playlist.count() > 0 ? 92 : 0);
         text(g, getTitle(), titleX, artY + artwork / 2 - 6, titleWidth, StudioPalette.LABEL,
                 header >= 68 ? StudioNanoVG.TITLE : StudioNanoVG.SECTION);
-        Component byline = playlist != null ? label("song_count", playlist.count())
+        Component byline = playbackStatus != null ? playbackStatus : playlist != null ? label("song_count", playlist.count())
                 : account == null ? label("title") : Component.literal(account.displayName());
-        text(g, byline, titleX, artY + artwork / 2 + 8, titleWidth, StudioPalette.SECONDARY, StudioNanoVG.SMALL);
+        text(g, byline, titleX, artY + artwork / 2 + 8, titleWidth, playbackStatus != null && playbackFailed ? StudioPalette.ERROR : StudioPalette.SECONDARY, StudioNanoVG.SMALL);
         g.fill(left, listY - 3, left + span, listY - 2, StudioSkin.modulate(StudioPalette.SEPARATOR));
 
         Component message = !NeteaseMusic.supported() ? label("unsupported")

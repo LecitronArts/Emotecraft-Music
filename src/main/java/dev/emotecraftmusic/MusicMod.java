@@ -13,6 +13,8 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -25,7 +27,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -42,12 +46,16 @@ public final class MusicMod implements ClientModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("Emotecraft Music");
     private final MusicTracks tracks = new MusicTracks(FabricLoader.getInstance().getConfigDir().resolve("emotecraft-music"));
     private final ExecutorService loader = Executors.newSingleThreadExecutor(Thread.ofVirtual().name("emotecraft-music-loader").factory());
-    private final AudioSources sources = new AudioSources(tracks);
+    private final RuntimeSetup runtimeSetup = new RuntimeSetup(FabricLoader.getInstance().getGameDir()
+            .resolve("emotecraft-music").resolve("runtime"));
+    private final AudioSources sources = new AudioSources(tracks, runtimeSetup);
+    private final Path runtimePromptDismissed = tracks.directory().resolve("runtime-setup-dismissed");
     private final SearchHistory neteaseHistory = new SearchHistory(tracks.directory().resolve("search-history-netease.txt"));
     private final SearchHistory searchHistory = new SearchHistory(tracks.directory().resolve("search-history.txt"));
     private final PlaybackHistory history = new PlaybackHistory(tracks.directory().resolve("history.json"));
     // Command handlers and these fields belong to the Minecraft client thread.
     private static MusicMod instance;
+    private boolean startupRuntimePromptHandled;
     private final PlaybackQueue queue = new PlaybackQueue();
     private Request loading;
     private EmoteSoundInstance activeSound;
@@ -76,8 +84,11 @@ public final class MusicMod implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         instance = this;
+        startupRuntimePromptHandled = Files.isRegularFile(runtimePromptDismissed);
+        runtimeSetup.scan();
         hud.register();
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            runtimeSetup.cancel();
             loader.shutdownNow();
             sources.netease().close();
             try {
@@ -112,17 +123,57 @@ public final class MusicMod implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             advancePlayback(client);
             hud.tick(client);
+            maybeOfferRuntimeSetup(client);
             while (openStudio.consumeClick()) {
                 if (client.gui.screen() == null) openStudio(client);
             }
         });
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(literal("emusic").executes(ctx -> open(ctx.getSource()))
                 .then(literal("ui").executes(ctx -> open(ctx.getSource())))
+                .then(literal("runtime").executes(ctx -> {
+                    var client = ctx.getSource().getClient();
+                    client.schedule(() -> openRuntimeSetup(client, client.gui.screen()));
+                    return 1;
+                }))
                 .then(literal("play").then(argument("id", StringArgumentType.word())
                         .executes(ctx -> start(ctx.getSource().getClient(), StringArgumentType.getString(ctx, "id"), false, reporter(ctx.getSource())))))
                 .then(literal("demo").executes(ctx -> start(ctx.getSource().getClient(), "demo", true, reporter(ctx.getSource()))))
                 .then(literal("stop").executes(ctx -> stop(ctx.getSource().getClient(), reporter(ctx.getSource()))))
                 .then(literal("list").executes(ctx -> list(ctx.getSource())))));
+    }
+
+    private void maybeOfferRuntimeSetup(Minecraft client) {
+        if (startupRuntimePromptHandled || !(client.gui.screen() instanceof TitleScreen title)) return;
+        boolean missing = false;
+        for (var tool : RuntimeSetup.Tool.values()) {
+            switch (runtimeSetup.status(tool).phase()) {
+                case IDLE, SCANNING, DOWNLOADING, VERIFYING, INSTALLING -> { return; }
+                case MISSING, FAILED, CANCELLED, UNSUPPORTED -> missing = true;
+                case READY -> { }
+            }
+        }
+        startupRuntimePromptHandled = true;
+        if (missing) client.gui.setScreen(new RuntimeSetupScreen(title, runtimeSetup, this::rememberRuntimeDismissal));
+    }
+
+    private void rememberRuntimeDismissal() {
+        for (var tool : RuntimeSetup.Tool.values()) {
+            if (runtimeSetup.status(tool).phase() == RuntimeSetup.Phase.READY) continue;
+            try {
+                Files.createDirectories(runtimePromptDismissed.getParent());
+                Files.createFile(runtimePromptDismissed);
+            } catch (FileAlreadyExistsException ignored) {
+                // Another game client for this instance already recorded the choice.
+            } catch (IOException e) {
+                LOG.warn("Could not remember runtime setup dismissal", e);
+            }
+            return;
+        }
+    }
+
+    void openRuntimeSetup(Minecraft client, Screen parent) {
+        startupRuntimePromptHandled = true;
+        client.gui.setScreen(new RuntimeSetupScreen(parent, runtimeSetup));
     }
 
     private int open(FabricClientCommandSource source) {
@@ -162,6 +213,60 @@ public final class MusicMod implements ClientModInitializer {
         if (mode == PlaybackMode.LOOP_TRACK) return 0;
         var next = queue.nextInList(mode, attemptedOnCompletion);
         return next == null ? 0 : next.entry().id();
+    }
+
+    void confirmPlaylist(Minecraft client, Screen parent, Runnable play) {
+        if (queue.size() == 0) {
+            play.run();
+            return;
+        }
+        client.gui.setScreen(new StudioConfirmation(tr("emotecraft_music.queue.play_playlist"),
+                tr("emotecraft_music.queue.replace_hint"), tr("emotecraft_music.queue.replace_play"),
+                tr("gui.cancel"), accepted -> {
+                    client.gui.setScreen(parent);
+                    if (accepted) play.run();
+                }, () -> {}));
+    }
+
+    void playPlaylist(Minecraft client, java.util.List<TrackSource> songs, BiConsumer<Component, Boolean> report) {
+        if (songs.isEmpty()) {
+            fail(report, tr("emotecraft_music.queue.playlist_empty"));
+            return;
+        }
+        if (busy()) {
+            fail(report, tr("emotecraft_music.playback.busy"));
+            return;
+        }
+        LocalPlayer player = client.player;
+        if (!(player instanceof IPlayerEntity emotes)) {
+            fail(report, tr("emotecraft_music.playback.world_required"));
+            return;
+        }
+        if (playing(client) == null && emotes.isPlayingEmote()) {
+            fail(report, tr("emotecraft_music.playback.emote_active"));
+            return;
+        }
+        clearContinuation();
+        queue.replace(songs);
+        MusicControls.setPlaybackMode(PlaybackMode.SEQUENTIAL);
+        startPlaylistTrack(client, report, new java.util.HashSet<>());
+    }
+
+    private void startPlaylistTrack(Minecraft client, BiConsumer<Component, Boolean> report, java.util.Set<Long> attempted) {
+        var selection = queue.nextInList(MusicControls.playbackMode(), attempted);
+        if (selection == null) {
+            fail(report, tr("emotecraft_music.queue.playlist_failed"));
+            return;
+        }
+        long id = selection.entry().id();
+        attempted.add(id);
+        start(client, selection.source(), selection, (message, failed) -> {
+            report.accept(message, failed);
+            if (failed && queue.canStart(selection) && queue.hasLoadFailure(id)) {
+                clearContinuation();
+                startPlaylistTrack(client, report, attempted);
+            }
+        });
     }
 
     int playQueue(Minecraft client, long id, BiConsumer<Component, Boolean> report) {

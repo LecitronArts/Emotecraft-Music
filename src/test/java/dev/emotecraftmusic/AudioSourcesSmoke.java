@@ -25,8 +25,7 @@ public final class AudioSourcesSmoke {
         require(AudioSources.initialBitrate(new AudioClip(0, 30_000, 0, 0)) == 96_000, "short clip starts at the upstream bitrate ceiling");
         require(AudioSources.initialBitrate(new AudioClip(0, 360_000, 0, 0)) == 21_617, "long clip accounts for the file budget");
         if (args.length != 0) {
-            if (args[0].equals("--bundled")) verifyBundledRuntime();
-            else if (args[0].equals("--example-source")) verifySourceExample(Path.of(args[1]));
+            if (args[0].equals("--example-source")) verifySourceExample(Path.of(args[1]));
             else verifyClip(Path.of(args[0]));
         }
     }
@@ -269,31 +268,6 @@ public final class AudioSourcesSmoke {
             Files.deleteIfExists(output);
         }
         System.out.println("PASS: keeps validated Opus on optional timeout, propagates initial timeout and racing interruption");
-    }
-
-    private static void verifyBundledRuntime() throws Exception {
-        require(FfmpegRuntime.bundledPlatform(), "bundled FFmpeg smoke requires Windows x64");
-        var resource = FfmpegRuntime.class.getResource("/emotecraftmusic/runtime/ffmpeg/runtime.properties");
-        require(resource != null && "jar".equals(resource.getProtocol()), "FFmpeg must come from the release JAR");
-        Path cache = Files.createTempDirectory("emusic-bundled-ffmpeg-");
-        try {
-            Path executable = Path.of(new FfmpegRuntime(cache).executable());
-            require(cache.equals(executable.getParent()), "runtime extracted into the empty cache");
-            var modified = Files.getLastModifiedTime(executable);
-            require(executable.equals(Path.of(new FfmpegRuntime(cache).executable()))
-                    && modified.equals(Files.getLastModifiedTime(executable)), "valid cache reused");
-            Files.write(executable, new byte[]{0});
-            require(executable.equals(Path.of(new FfmpegRuntime(cache).executable())) && Files.size(executable) > 1,
-                    "corrupt cache repaired from the JAR");
-            // Corrupt the fixture before running it: Windows can retain an image-file lock after exit.
-            verifyClip(cache);
-            System.out.println("PASS: release JAR extraction, FFmpeg execution, cache reuse and corruption repair");
-        } finally {
-            try (var files = Files.newDirectoryStream(cache)) {
-                for (Path file : files) Files.delete(file);
-            }
-            Files.delete(cache);
-        }
     }
 
     private static void verifyClip(Path cache) throws Exception {

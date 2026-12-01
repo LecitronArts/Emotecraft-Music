@@ -23,7 +23,6 @@ public final class CustomMusicSourcesSmoke {
     public static void main(String[] args) throws Exception {
         Path root = Files.createTempDirectory("lx smoke-");
         try {
-            if (System.getProperty("emusic.test.bundledNodePath") != null) checkBundledNode(root);
             checkImportWithoutCommonPool(root);
             checkSources(root);
             checkGuestTimers(root);
@@ -206,7 +205,7 @@ public final class CustomMusicSourcesSmoke {
     }
 
     private static void checkTimersDuringRequests(Path root) throws Exception {
-        var node = new BundledExecutable(root.resolve("runtime"), "node", "node-v[0-9]+\\.[0-9]+\\.[0-9]+-win-x64\\.exe");
+        var node = new RuntimeSetup(root.resolve("runtime"));
         var data = new com.google.gson.JsonObject();
         var action = new LxScriptRuntime.Action("request", data);
         var cancelled = new CountDownLatch(1);
@@ -274,37 +273,6 @@ public final class CustomMusicSourcesSmoke {
         expectIo(() -> registry.search("invalid"));
         expectIo(() -> registry.search("over-limit"));
         expectIo(() -> registry.search("not-array"));
-    }
-
-    private static void checkBundledNode(Path root) throws Exception {
-        check(System.getProperty("emusic.test.bundledNodePath").equals(System.getenv("PATH")),
-                "release smoke must not inherit a system PATH");
-        Path directory = root.resolve("bundled-node-sources");
-        Path runtime = root.resolve("runtime");
-        var registry = new CustomMusicSources(directory);
-        var imported = registry.importScript(source(root, "bundled-node",
-                "lx.on('request', () => '" + TRACK_URL + "');\n" + INIT));
-        check(!Files.exists(runtime), "import alone does not extract Node.js");
-        registry.setActive(imported.id());
-        Path executable;
-        try (var paths = Files.list(runtime)) {
-            executable = paths.filter(path -> path.getFileName().toString().endsWith("-win-x64.exe"))
-                    .findFirst().orElseThrow();
-        }
-        long expectedSize = Files.size(executable);
-        // Seed a separate broken cache instead of modifying a recently executed Windows image.
-        Path repairRoot = Files.createDirectory(root.resolve("repair"));
-        Path repairDirectory = Files.createDirectory(repairRoot.resolve("sources"));
-        try (var files = Files.newDirectoryStream(directory)) {
-            for (Path file : files) Files.copy(file, repairDirectory.resolve(file.getFileName()));
-        }
-        Path corrupt = Files.createDirectory(repairRoot.resolve("runtime")).resolve(executable.getFileName());
-        Files.writeString(corrupt, "corrupt cache");
-        var reopened = new CustomMusicSources(repairDirectory);
-        var track = reopened.importTrack("wy", "{}", null);
-        check(reopened.resolve(track.value()).toString().equals(TRACK_URL), "bundled Node resolves a track after cache repair");
-        check(Files.size(corrupt) == expectedSize, "bundled Node cache repaired");
-        System.out.println("Release JAR: lazy Node.js extraction and cache repair passed without system PATH");
     }
 
     private static void checkSources(Path root) throws Exception {

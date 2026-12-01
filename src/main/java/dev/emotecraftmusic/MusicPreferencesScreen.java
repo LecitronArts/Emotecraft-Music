@@ -12,7 +12,7 @@ final class MusicPreferencesScreen extends StudioWindow {
     private final Screen parent;
     private final MusicMod music;
     private int panelLeft, panelTop, panelWidth, panelHeight, contentX, contentWidth;
-    private int sliderY, hudY, shortcutY, rowHeight;
+    private int sliderY, hudY, runtimeY, shortcutY, rowHeight;
     private boolean showShortcutSummary;
 
     MusicPreferencesScreen(Screen parent, MusicMod music) {
@@ -23,7 +23,7 @@ final class MusicPreferencesScreen extends StudioWindow {
 
     @Override protected void init() {
         panelWidth = Math.min(width - 12, 310);
-        panelHeight = Math.min(height - 12, 207);
+        panelHeight = Math.min(height - 12, 229);
         panelLeft = (width - panelWidth) / 2;
         panelTop = (height - panelHeight) / 2;
         contentX = panelLeft + 14;
@@ -31,7 +31,8 @@ final class MusicPreferencesScreen extends StudioWindow {
         boolean compact = panelHeight < 187;
         sliderY = panelTop + (compact ? 25 : 36);
         hudY = sliderY + StudioLayout.CONTROL_HEIGHT + (compact ? 2 : 5);
-        shortcutY = hudY + StudioLayout.CONTROL_HEIGHT + (compact ? 7 : 13);
+        runtimeY = hudY + StudioLayout.CONTROL_HEIGHT + (compact ? 3 : 6);
+        shortcutY = runtimeY + StudioLayout.CONTROL_HEIGHT + (compact ? 7 : 13);
         int footerY = panelTop + panelHeight - StudioLayout.CONTROL_HEIGHT - (compact ? 5 : 9);
         rowHeight = Math.min(15, (footerY - shortcutY - 17) / 3);
         showShortcutSummary = rowHeight >= 10;
@@ -43,6 +44,11 @@ final class MusicPreferencesScreen extends StudioWindow {
                     MusicControls.hudVisible(!MusicControls.hudVisible());
                     button.setMessage(visibilityLabel());
                 }));
+
+        if (runtimeY + StudioLayout.CONTROL_HEIGHT + 3 <= footerY) {
+            addRenderableWidget(new StudioActionButton(contentX, runtimeY, contentWidth,
+                    tr("emotecraft_music.runtime.title"), false, button -> music.openRuntimeSetup(minecraft, this)));
+        }
 
         int doneWidth = Math.min(78, (contentWidth - 6) / 2);
         addRenderableWidget(new StudioActionButton(contentX, footerY, contentWidth - doneWidth - 6,

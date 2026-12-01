@@ -52,13 +52,21 @@ final class AudioSources {
 
     private final FfmpegRuntime ffmpeg;
 
-    AudioSources(MusicTracks tracks) { this(tracks, new FfmpegRuntime(tracks.directory().resolve("runtime"))); }
+    AudioSources(MusicTracks tracks) { this(tracks, new RuntimeSetup(tracks.directory().resolve("runtime"))); }
+
+    AudioSources(MusicTracks tracks, RuntimeSetup runtime) {
+        this(tracks, new FfmpegRuntime(runtime), runtime);
+    }
 
     AudioSources(MusicTracks tracks, FfmpegRuntime ffmpeg) {
+        this(tracks, ffmpeg, new RuntimeSetup(tracks.directory().resolve("runtime")));
+    }
+
+    private AudioSources(MusicTracks tracks, FfmpegRuntime ffmpeg, RuntimeSetup runtime) {
         this.tracks = tracks;
         this.ffmpeg = ffmpeg;
-        this.custom = new CustomMusicSources(tracks.directory().resolve("sources"));
-        this.netease = new NeteaseMusic(tracks.directory());
+        this.custom = new CustomMusicSources(tracks.directory().resolve("sources"), runtime);
+        this.netease = new NeteaseMusic(tracks.directory(), runtime);
     }
 
     static TrackSource link(String input) throws MusicText.Failure {

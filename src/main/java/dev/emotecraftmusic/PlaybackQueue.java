@@ -1,6 +1,8 @@
 package dev.emotecraftmusic;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -13,6 +15,7 @@ final class PlaybackQueue {
     private final List<Entry> rows = new ArrayList<>();
     private final List<Entry> history = new ArrayList<>();
     private final Set<Long> loadFailures = new HashSet<>();
+    private List<Entry> shuffleRemaining;
     private long nextId = 1;
     private long playbackRevision;
     private long playNextId;
@@ -55,15 +58,37 @@ final class PlaybackQueue {
         return List.copyOf(rows);
     }
 
+    void replace(List<TrackSource> sources) {
+        var snapshot = List.copyOf(sources);
+        rows.clear();
+        loadFailures.clear();
+        history.subList(cursor + 1, history.size()).clear();
+        nextIndex = 0;
+        playNextId = 0;
+        playbackRevision++;
+        resetShuffle();
+        snapshot.forEach(this::append);
+    }
+
+    void resetShuffle() { shuffleRemaining = null; }
+
+    private void addToShuffle(Entry entry) {
+        if (shuffleRemaining != null) {
+            shuffleRemaining.add(ThreadLocalRandom.current().nextInt(shuffleRemaining.size() + 1), entry);
+        }
+    }
+
     Entry append(TrackSource source) {
         Entry entry = newEntry(source);
         rows.add(entry);
+        addToShuffle(entry);
         return entry;
     }
 
     Entry playNext(TrackSource source) {
         Entry entry = newEntry(source);
         rows.add(nextIndex, entry);
+        addToShuffle(entry);
         playNextId = entry.id();
         return entry;
     }
@@ -71,7 +96,8 @@ final class PlaybackQueue {
     boolean remove(long id) {
         int index = indexOf(id);
         if (index < 0) return false;
-        rows.remove(index);
+        var removed = rows.remove(index);
+        if (shuffleRemaining != null) shuffleRemaining.remove(removed);
         if (index < nextIndex) nextIndex--;
         loadFailures.remove(id);
         if (playNextId == id) playNextId = 0;
@@ -124,6 +150,18 @@ final class PlaybackQueue {
 
     /** Traverse the visible order, wrapping only in repeat-list mode and visiting each ID at most once. */
     Selection nextInList(PlaybackMode mode, Set<Long> attempted) {
+        if (playNextId != 0 && !attempted.contains(playNextId)) return select(playNextId);
+        if (mode == PlaybackMode.SHUFFLE) {
+            if (shuffleRemaining == null) {
+                shuffleRemaining = new ArrayList<>(rows);
+                shuffleRemaining.remove(current());
+                Collections.shuffle(shuffleRemaining);
+            }
+            for (var entry : shuffleRemaining) {
+                if (!attempted.contains(entry.id())) return queuedSelection(entry);
+            }
+            return null;
+        }
         var after = firstUnattempted(nextIndex, rows.size(), attempted);
         if (after != null || mode != PlaybackMode.LOOP_QUEUE) return after;
         return firstUnattempted(0, nextIndex, attempted);
@@ -138,7 +176,11 @@ final class PlaybackQueue {
     }
 
     void loadFailed(Selection selection) {
-        if (selection.origin == Origin.QUEUE && canStart(selection)) loadFailures.add(selection.entry().id());
+        if (selection.origin == Origin.QUEUE && canStart(selection)) {
+            loadFailures.add(selection.entry().id());
+            if (shuffleRemaining != null) shuffleRemaining.remove(selection.entry());
+            if (playNextId == selection.entry().id()) playNextId = 0;
+        }
     }
 
     boolean hasLoadFailure(long id) { return loadFailures.contains(id); }
@@ -161,6 +203,7 @@ final class PlaybackQueue {
         } else {
             recordStart(selection.entry);
         }
+        if (shuffleRemaining != null) shuffleRemaining.remove(selection.entry);
         int index = indexOf(selection.entry.id());
         if (index >= 0) {
             nextIndex = index + 1;

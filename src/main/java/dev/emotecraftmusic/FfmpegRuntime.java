@@ -4,20 +4,17 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 final class FfmpegRuntime {
-    private final BundledExecutable bundled;
+    private final RuntimeSetup runtime;
 
-    FfmpegRuntime(Path cache) {
-        bundled = new BundledExecutable(cache, "ffmpeg", "ffmpeg-win-x64-[0-9.]+\\.exe");
-    }
+    FfmpegRuntime(Path cache) { this(new RuntimeSetup(cache)); }
+
+    FfmpegRuntime(RuntimeSetup runtime) { this.runtime = runtime; }
 
     String executable() throws IOException {
-        if (!bundledPlatform()) return "ffmpeg";
         try {
-            return bundled.executable();
+            return runtime.executable(RuntimeSetup.Tool.FFMPEG);
         } catch (IOException e) {
             throw new MusicText.Failure(e, "emotecraft_music.error.ffmpeg_prepare");
         }
     }
-
-    static boolean bundledPlatform() { return BundledExecutable.windowsX64(); }
 }

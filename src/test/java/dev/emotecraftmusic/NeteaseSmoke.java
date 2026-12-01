@@ -9,14 +9,14 @@ public final class NeteaseSmoke {
         verifyArtwork();
         verifyConfirmedLoginRetry();
         if (!NeteaseMusic.supported()) {
-            System.out.println("SKIP: release Node runtime requires Windows x64");
+            System.out.println("SKIP: built-in NetEase source currently requires Windows x64");
             return;
         }
         var dir = Files.createTempDirectory("emusic-netease-smoke-");
         var sources = new AudioSources(new MusicTracks(dir));
         try (var provider = sources.netease()) {
             require(!Files.exists(dir.resolve("runtime")), "runtime must be lazy");
-            require(provider.verifyRuntime(), "release worker and dependencies must load without PATH");
+            require(provider.verifyRuntime(), "packaged worker and dependencies must load with discovered Node.js");
             var lxHistory = new SearchHistory(dir.resolve("search-history.txt"));
             var neteaseHistory = new SearchHistory(dir.resolve("search-history-netease.txt"));
             lxHistory.record("custom example");
@@ -32,7 +32,7 @@ public final class NeteaseSmoke {
                 require(expected.getMessage().endsWith(".expired"), "account gate");
             }
             verifyPersistentSession(dir, provider);
-            System.out.println("PASS: standalone Windows release runtime, independent search histories and DPAPI login lifecycle");
+            System.out.println("PASS: packaged Windows worker with discovered Node.js, independent search histories and DPAPI login lifecycle");
             if (args.length == 0) return;
             var qr = provider.startQr();
             require(provider.poll(new NeteaseMusic.LoginAttempt(qr)).code() == 801, "unscanned QR should report waiting");

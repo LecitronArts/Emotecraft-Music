@@ -63,6 +63,7 @@ final class MusicQueuePanel {
         add.accept(list);
         mode = action(x, modeWidth, Component.empty(), false, () -> {
             MusicControls.cyclePlaybackMode();
+            music.queue().resetShuffle();
             refreshMode();
         }, add);
         refreshMode();
@@ -82,6 +83,7 @@ final class MusicQueuePanel {
 
     void tick() {
         syncEntries();
+        if (shownMode != MusicControls.playbackMode()) refreshMode();
         list.tickDrag();
     }
 
@@ -103,8 +105,12 @@ final class MusicQueuePanel {
                 failure != null ? StudioPalette.ERROR : StudioPalette.SECONDARY, StudioNanoVG.SMALL);
     }
 
+    private PlaybackMode shownMode;
+
     private void refreshMode() {
-        switch (MusicControls.playbackMode()) {
+        shownMode = MusicControls.playbackMode();
+        switch (shownMode) {
+            case SHUFFLE -> setModeLabel("shuffle", "Shuffle", "Play each list entry once in random order, then stop.");
             case SEQUENTIAL -> setModeLabel("sequential", "Sequential", "Play in order and stop when the list ends.");
             case LOOP_QUEUE -> setModeLabel("loop_queue", "Repeat list", "Play the list in order, then start it again.");
             case LOOP_TRACK -> setModeLabel("loop_track", "Repeat one", "Repeat the current track without advancing the list.");

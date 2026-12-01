@@ -259,8 +259,12 @@ final class MusicScreen extends StudioWindow {
             Component manageLabel = tr("emotecraft_music.source.manage");
             if (active != null) {
                 int gap = bodyWidth < 240 ? 4 : GAP;
-                int buttonWidth = (bodyWidth - 2 * gap) / 3;
-                int startX = bodyX + (bodyWidth - 3 * buttonWidth - 2 * gap) / 2;
+                var imported = lastPlaylist;
+                boolean canPlayImport = imported != null && !imported.tracks().isEmpty()
+                        && customSearch.results == imported.tracks();
+                int actions = canPlayImport ? 4 : 3;
+                int buttonWidth = (bodyWidth - (actions - 1) * gap) / actions;
+                int startX = bodyX + (bodyWidth - actions * buttonWidth - (actions - 1) * gap) / 2;
                 int step = buttonWidth + gap;
                 addTrack = button(startX, sourceActionsY, buttonWidth, sourceActionsHeight,
                         tr("emotecraft_music.source.add_track"), showSearch ? Kind.OUTLINE : Kind.PRIMARY,
@@ -270,6 +274,10 @@ final class MusicScreen extends StudioWindow {
                 tooltip(importPlaylist, tr("emotecraft_music.playlist.title"));
                 manageSources = button(startX + 2 * step, sourceActionsY, buttonWidth, sourceActionsHeight,
                         manageLabel, Kind.OUTLINE, this::openSourceManager);
+                if (canPlayImport) button(startX + 3 * step, sourceActionsY, buttonWidth, sourceActionsHeight,
+                        tr("emotecraft_music.queue.play_playlist"), Kind.PRIMARY,
+                        () -> music.confirmPlaylist(minecraft, this,
+                                () -> music.playPlaylist(minecraft, imported.tracks(), this::report)));
             } else {
                 manageSources = button(right - actionWidth, searchY, actionWidth, CONTROL_HEIGHT,
                         manageLabel, Kind.PRIMARY, this::openSourceManager);

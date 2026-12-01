@@ -101,7 +101,12 @@ final class MusicControls {
     static PlaybackMode playbackMode() { return playbackMode; }
 
     static void cyclePlaybackMode() {
-        playbackMode = playbackMode.next();
+        setPlaybackMode(playbackMode.next());
+    }
+
+    static void setPlaybackMode(PlaybackMode mode) {
+        if (playbackMode == mode) return;
+        playbackMode = mode;
         scheduleSave();
     }
 

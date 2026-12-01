@@ -35,9 +35,12 @@ public abstract class StudioWindow extends Screen {
 
     @Override public final void extractBackground(GuiGraphicsExtractor g, int mx, int my, float delta) {
         frameVisibility = visibility();
+        extractBaseBackground(g, delta);
         backdrop = sidebarRegion((1 - frameVisibility) * 12, frameVisibility);
         if (backdrop != null && backdrop.alpha() > 0) extractBlurredBackground(g);
     }
+
+    protected void extractBaseBackground(GuiGraphicsExtractor g, float delta) {}
 
     protected StudioBackdrop.Region sidebarRegion(float shift, float alpha) { return null; }
 

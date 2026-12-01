@@ -2,10 +2,8 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-version = '0.6.1'
+version = '0.6.2'
 
-apply from: 'gradle/bundled-ffmpeg.gradle'
-apply from: 'gradle/bundled-node.gradle'
 apply from: 'gradle/bundled-netease.gradle'
 group = 'dev.emotecraftmusic'
 
@@ -95,21 +93,13 @@ tasks.register('customMusicSourcesSmoke', JavaExec) {
 }
 tasks.named('check') { dependsOn customMusicSourcesSmoke }
 
-// Exercise the worker resource from the same JAR players receive, not the classes/resource folders.
-tasks.register('bundledCustomSourcesSmoke', JavaExec) {
-    dependsOn 'bundledModJar', testClasses
-    def release = tasks.named('bundledModJar', Zip)
+// Exercise the worker from the same JAR players receive, using discovered Node.js.
+tasks.register('packagedCustomSourcesSmoke', JavaExec) {
+    dependsOn jar, testClasses
+    def release = tasks.named('jar', Jar)
     classpath = files(release.flatMap { it.archiveFile }) + (sourceSets.test.runtimeClasspath - sourceSets.main.output)
     mainClass = 'dev.emotecraftmusic.CustomMusicSourcesSmoke'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
-    if (System.getProperty('os.name').startsWith('Windows') && (System.getProperty('os.arch') in ['amd64', 'x86_64'])) {
-        // Windows implicitly consults the current directory too; use an isolated working directory.
-        workingDir temporaryDir
-        def isolatedPath = new File(temporaryDir, 'no-system-tools').absolutePath
-        setEnvironment(getEnvironment().findAll { key, value -> !key.equalsIgnoreCase('PATH') })
-        environment('PATH', isolatedPath)
-        systemProperty 'emusic.test.bundledNodePath', isolatedPath
-    }
     def testScript = providers.environmentVariable('EMUSIC_QA_SCRIPT').orNull
     if (testScript) args file(testScript).absolutePath
 }
@@ -133,14 +123,22 @@ tasks.register('searchHistorySmoke', JavaExec) {
 }
 tasks.named('check') { dependsOn searchHistorySmoke }
 
-tasks.register('bundledNeteaseSmoke', JavaExec) {
-    dependsOn 'bundledModJar', testClasses
-    def release = tasks.named('bundledModJar', Zip)
+tasks.register('packagedNeteaseSmoke', JavaExec) {
+    dependsOn jar, testClasses
+    def release = tasks.named('jar', Jar)
     classpath = files(release.flatMap { it.archiveFile }) + (sourceSets.test.runtimeClasspath - sourceSets.main.output)
     mainClass = 'dev.emotecraftmusic.NeteaseSmoke'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
-    workingDir temporaryDir
-    setEnvironment(getEnvironment().findAll { key, value -> !key.equalsIgnoreCase('PATH') })
-    environment('PATH', new File(temporaryDir, 'no-system-tools').absolutePath)
+    doFirst { workingDir temporaryDir }
     if (providers.gradleProperty('neteaseLiveSmoke').isPresent()) args '--live'
 }
+
+tasks.register('runtimeSetupSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.RuntimeSetupSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def assetDir = providers.gradleProperty('runtimeAssetDir').orNull
+    if (assetDir) args '--assets', file(assetDir).absolutePath
+}
+tasks.named('check') { dependsOn runtimeSetupSmoke }

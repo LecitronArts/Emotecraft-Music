@@ -33,9 +33,7 @@ Emotecraft Music 是一个 Fabric 客户端 Mod，支持本地音频、音频直
 | 播放队列与 HUD | 支持点播、拖动排序、列表循环与单曲循环；播放界面可显示可用的封面、同步歌词和译词。 |
 | 音频片段与动作预设 | 本地音频可裁剪、预听和设置淡入淡出；预设可保存曲目、表情动作、片段时长和动作偏移。 |
 
-**Windows x64**：构建产物内置 FFmpeg、Node.js 和网易云音源依赖，无需为 Mod 单独安装运行时或修改 `PATH`。搜索和在线播放仍需联网。
-
-**其他平台**：转码需要 `PATH` 中有支持 `libopus` 的 FFmpeg；运行自定义音源脚本还需要 Node.js 22 或更高。本地音频和音频直链不依赖 Node.js。
+客户端启动时会后台检测本机可用的 Node.js 和 FFmpeg。两项都可用时不弹窗；首次发现缺少运行时时会在主菜单打开安装界面，确认后才会下载，并保存到当前 Minecraft 实例的 `emotecraft-music/runtime/`。选择稍后不会反复弹窗；以后可从 **工作室 → 设置 → 运行时设置** 或 `/emusic runtime` 重新打开。音频转码需要 FFmpeg；自定义音源和 Windows x64 上的内置网易云音源还需要 Node.js。搜索和在线播放仍需联网。
 
 ## 联机播放
 
@@ -57,7 +55,7 @@ Emotecraft Music 是一个 Fabric 客户端 Mod，支持本地音频、音频直
 ./gradlew build
 ```
 
-安装或分发时使用 `build/libs/` 中的 Mod JAR，不要使用 `build/unbundled-mod/` 中的中间产物。首次构建会下载并校验固定版本的 Windows x64 运行时；离线提供归档、运行打包验证及第三方组件的分发注意事项见[构建说明](docs/guide.md#构建含内置运行时的-jar)。
+安装或分发时使用 `build/libs/` 中的 Mod JAR。Node.js 与 FFmpeg 不再打入 JAR；构建、离线运行和发布验证见[构建说明](docs/guide.md#构建与发布)。
 
 ## 更多资料
 

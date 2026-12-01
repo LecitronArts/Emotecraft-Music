@@ -9,10 +9,11 @@ public final class PlaybackQueueSmoke {
         loopAndSkip();
         editsKeepPosition();
         historyNavigation();
+        replacementAndShuffle();
         for (var mode : PlaybackMode.values()) require(PlaybackMode.fromKey(mode.key()) == mode, "mode key round-trips");
         require(PlaybackMode.fromKey(null) == PlaybackMode.SEQUENTIAL, "unset mode defaults to sequential");
         require(PlaybackMode.fromKey("invalid") == PlaybackMode.SEQUENTIAL, "unknown mode defaults to sequential");
-        require(PlaybackMode.SEQUENTIAL.next().next().next() == PlaybackMode.SEQUENTIAL, "mode button cycles");
+        require(PlaybackMode.SEQUENTIAL.next().next().next().next() == PlaybackMode.SEQUENTIAL, "mode button cycles");
         System.out.println("PASS playback list: retained rows, sequential end, repeat wrap, failures, live edits and history");
     }
 
@@ -80,6 +81,30 @@ public final class PlaybackQueueSmoke {
         queue.started(TrackSource.demo());
         require(queue.currentListId() == 0 && queue.nextInList(PlaybackMode.SEQUENTIAL, Set.of()) == null, "direct play is not a list row and keeps list progress");
         require(queue.entries().equals(List.of(a, b)), "history navigation does not edit the playlist");
+    }
+
+    private static void replacementAndShuffle() {
+        var queue = new PlaybackQueue();
+        var original = queue.append(TrackSource.demo());
+        require(queue.started(queue.select(original.id())), "play original");
+        var stale = queue.select(original.id());
+        queue.replace(List.of(TrackSource.demo(), TrackSource.demo(), TrackSource.library("third")));
+        require(!queue.canStart(stale) && queue.currentListId() == 0, "replacement invalidates old queue IDs");
+        var first = queue.nextInList(PlaybackMode.SHUFFLE, Set.of());
+        require(queue.nextInList(PlaybackMode.SHUFFLE, Set.of()).entry().equals(first.entry()), "shuffle preview stays stable");
+        var priority = queue.playNext(TrackSource.library("priority"));
+        var visible = queue.entries();
+        var candidate = queue.nextInList(PlaybackMode.SHUFFLE, Set.of());
+        require(candidate.entry().equals(priority), "automatic shuffle honors Play Next");
+        queue.loadFailed(candidate);
+        var seen = new java.util.HashSet<Long>();
+        while ((candidate = queue.nextInList(PlaybackMode.SHUFFLE, Set.of())) != null) {
+            require(candidate.entry().id() != priority.id() && seen.add(candidate.entry().id()), "shuffle skips failures and does not repeat entries");
+            require(queue.started(candidate), "shuffled entry starts");
+        }
+        require(seen.size() == 3 && queue.entries().equals(visible), "duplicate tracks play by ID without reordering rows");
+        for (int i = 0; i < 3; i++) require(queue.started(queue.previous()), "replacement keeps back history");
+        require(queue.currentListId() == 0, "old history is not a row in the new queue");
     }
 
     private static void require(boolean passed, String description) {
