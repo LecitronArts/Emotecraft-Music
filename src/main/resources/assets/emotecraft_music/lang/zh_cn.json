@@ -1,4 +1,7 @@
 {
+  "emotecraft_music.queue.playlist_notice_started": "歌单已开始播放",
+  "emotecraft_music.queue.playlist_notice_preparing": "正在准备播放歌单…",
+  "emotecraft_music.queue.playlist_notice_failed": "歌单播放失败",
   "emotecraft_music.queue.mode.shuffle": "随机播放",
   "emotecraft_music.queue.mode.shuffle_help": "按随机顺序播放列表中的每个条目，播完后停止。",
   "emotecraft_music.queue.play_playlist": "播放歌单",

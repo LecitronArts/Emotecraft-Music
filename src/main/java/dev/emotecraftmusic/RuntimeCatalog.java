@@ -1,6 +1,7 @@
 package dev.emotecraftmusic;
 
 import java.net.URI;
+import java.util.List;
 
 import static dev.emotecraftmusic.RuntimeSetup.Tool;
 
@@ -8,11 +9,15 @@ import static dev.emotecraftmusic.RuntimeSetup.Tool;
 final class RuntimeCatalog {
     enum Format { ZIP, TAR_GZ }
 
-    record Asset(Tool tool, String platform, String version, URI url, Format format, long archiveBytes,
+    private static final URI TUNA = URI.create("https://mirrors.tuna.tsinghua.edu.cn");
+
+    record Asset(Tool tool, String platform, String version, List<URI> sources, Format format, long archiveBytes,
                  String archiveHash, String entry, long binaryBytes, String binaryHash) {
         Asset {
+            sources = List.copyOf(sources);
             if (!version.matches("[A-Za-z0-9][A-Za-z0-9.-]*") || !platform.matches("(win|linux|darwin)-(x64|arm64)")
-                    || !"https".equals(url.getScheme()) || url.getHost() == null || url.getUserInfo() != null
+                    || sources.isEmpty() || sources.stream().anyMatch(url -> !"https".equals(url.getScheme())
+                            || url.getHost() == null || url.getUserInfo() != null || url.getFragment() != null)
                     || archiveBytes <= 0 || archiveBytes > 128L * 1024 * 1024
                     || binaryBytes <= 0 || binaryBytes > 256L * 1024 * 1024
                     || !archiveHash.matches("[a-f0-9]{64}") || !binaryHash.matches("[a-f0-9]{64}")) {
@@ -97,7 +102,14 @@ final class RuntimeCatalog {
 
     private static Asset pin(Tool tool, String platform, String version, String url, Format format, long archiveBytes,
                              String archiveHash, String entry, long binaryBytes, String binaryHash) {
-        return new Asset(tool, platform, version, URI.create(url), format, archiveBytes, archiveHash, entry, binaryBytes, binaryHash);
+        URI upstream = URI.create(url);
+        String path = upstream.getRawPath();
+        URI mirror = TUNA.resolve(switch (tool) {
+            case NODE -> "/nodejs-release/" + path.substring("/dist/".length());
+            case FFMPEG -> "/pypi/web" + path;
+        });
+        return new Asset(tool, platform, version, List.of(mirror, upstream), format,
+                archiveBytes, archiveHash, entry, binaryBytes, binaryHash);
     }
 
     private RuntimeCatalog() {}

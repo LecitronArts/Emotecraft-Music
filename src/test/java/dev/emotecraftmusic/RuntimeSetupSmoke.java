@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -98,6 +99,7 @@ public final class RuntimeSetupSmoke {
         require(incompatible.status(Tool.NODE).detail().equals("incompatible_binary")
                 && !Files.exists(installedFor(temp.resolve("incompatible"))), "failed probe prevents publication");
 
+        mirrorTests(temp, fixture);
         countDownCancel(temp, fixture);
         testTar(temp, '0');
         testTar(temp, '2');
@@ -138,12 +140,45 @@ public final class RuntimeSetupSmoke {
         require(fixture.downloads == 1 && setup.status(Tool.NODE).phase() == Phase.READY, "install requested during scan is not lost");
     }
 
+    private static void mirrorTests(Path temp, Fixture original) throws Exception {
+        for (String result : List.of("success", "http", "corrupt")) {
+            var requests = new ArrayList<URI>();
+            var fixture = new Fixture(original.zip, original.asset) {
+                @Override void download(RuntimeCatalog.Asset asset, URI source, Path target, Check check,
+                                        LongConsumer progress) throws IOException {
+                    requests.add(source);
+                    require(!Files.exists(target), "every source gets a clean staging file");
+                    if (source.equals(asset.sources().getFirst())) {
+                        if (result.equals("http")) throw new Failure("download_http");
+                        if (result.equals("corrupt")) {
+                            byte[] corrupt = zip.clone();
+                            corrupt[0] ^= 1;
+                            Files.write(target, corrupt);
+                            return;
+                        }
+                    }
+                    super.download(asset, source, target, check, progress);
+                }
+            };
+            Path root = temp.resolve("mirror-" + result);
+            var setup = new RuntimeSetup(root, fixture);
+            setup.installMissing();
+            idle(setup);
+            require(setup.status(Tool.NODE).phase() == Phase.READY && fixture.probes == 1, "mirror scenario: " + result);
+            List<URI> expected = result.equals("success") ? List.of(fixture.asset.sources().getFirst()) : fixture.asset.sources();
+            require(requests.equals(expected), "mirror attempt order: " + result);
+            try (var entries = Files.list(installedFor(root).getParent())) {
+                require(entries.toList().equals(List.of(installedFor(root))), "only the verified executable was published");
+            }
+        }
+    }
+
     private static void countDownCancel(Path temp, Fixture original) throws Exception {
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var fixture = new Fixture(original.zip, original.asset) {
-            @Override void download(RuntimeCatalog.Asset asset, Path target, Check check, LongConsumer progress) throws IOException {
-                if (downloads != 0) { super.download(asset, target, check, progress); return; }
+            @Override void download(RuntimeCatalog.Asset asset, URI source, Path target, Check check, LongConsumer progress) throws IOException {
+                if (downloads != 0) { super.download(asset, source, target, check, progress); return; }
                 downloads++;
                 Files.write(target, new byte[]{1});
                 progress.accept(1);
@@ -153,7 +188,7 @@ public final class RuntimeSetupSmoke {
                     try { release.await(25, TimeUnit.MILLISECONDS); }
                     catch (InterruptedException ignored) { /* Simulates unwinding a blocking read. */ }
                 }
-                check.check();
+                throw new Failure("download_io"); // Transport fails as a cancelled request unwinds.
             }
         };
         Path root = temp.resolve("cancel");
@@ -169,6 +204,7 @@ public final class RuntimeSetupSmoke {
             require(fixture.downloads == 1, "no overlapping download");
         } finally { release.countDown(); }
         idle(setup);
+        require(fixture.downloads == 1, "cancel does not fall back to upstream");
         try (var entries = Files.list(installedFor(root).getParent())) {
             require(entries.findAny().isEmpty(), "cancel left no binary or staging directory");
         }
@@ -213,7 +249,7 @@ public final class RuntimeSetupSmoke {
             for (Tool tool : Tool.values()) {
                 var asset = RuntimeCatalog.asset(tool, platform);
                 require(asset != null, "missing reviewed platform pin: " + tool + ' ' + platform);
-                Path archive = downloads.resolve(Path.of(asset.url().getPath()).getFileName());
+                Path archive = downloads.resolve(Path.of(asset.sources().getLast().getPath()).getFileName());
                 Path binary = temp.resolve(RuntimeCatalog.filename(tool, platform));
                 var check = RuntimeFiles.INTERRUPTIBLE;
                 require(backend.matches(archive, asset.archiveBytes(), asset.archiveHash(), check), "archive pin: " + archive);
@@ -244,7 +280,7 @@ public final class RuntimeSetupSmoke {
     }
 
     private static RuntimeCatalog.Asset pin(byte[] archive, Format format, String binaryHash) throws Exception {
-        return new RuntimeCatalog.Asset(Tool.NODE, "win-x64", "fixture", URI.create("https://example.invalid/node.zip"),
+        return new RuntimeCatalog.Asset(Tool.NODE, "win-x64", "fixture", List.of(URI.create("https://mirror.example.invalid/node.zip"), URI.create("https://upstream.example.invalid/node.zip")),
                 format, archive.length, hash(archive), ENTRY, BINARY.length, binaryHash);
     }
 
@@ -289,7 +325,7 @@ public final class RuntimeSetupSmoke {
             probes++;
             return Arrays.equals(Files.readAllBytes(path), BINARY);
         }
-        @Override void download(RuntimeCatalog.Asset asset, Path target, Check check, LongConsumer progress) throws IOException {
+        @Override void download(RuntimeCatalog.Asset asset, URI source, Path target, Check check, LongConsumer progress) throws IOException {
             check.check();
             downloads++;
             Files.write(target, zip);

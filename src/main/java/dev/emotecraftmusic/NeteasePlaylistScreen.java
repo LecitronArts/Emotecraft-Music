@@ -216,11 +216,16 @@ final class NeteasePlaylistScreen extends StudioListPanel {
 
     private void playWholePlaylist() {
         var player = minecraft.player;
-        playbackStatus = null;
+        reportPlayback(label("playlist_loading"), false);
+        MusicMod.playlistNotice(minecraft, label("playlist_loading"), getTitle());
         load(() -> provider.allPlaylistSongs(playlist, publicPlaylist), tracks -> {
             if (player == null || minecraft.player != player) return;
             music.playPlaylist(minecraft, tracks, this::reportPlayback);
-        }, failure -> reportPlayback(MusicText.failure(failure, label("unavailable")), true));
+        }, failure -> {
+            var message = MusicText.failure(failure, label("unavailable"));
+            reportPlayback(message, true);
+            MusicMod.playlistNotice(minecraft, tr("emotecraft_music.queue.playlist_notice_failed"), message);
+        });
         rebuildWidgets();
     }
 

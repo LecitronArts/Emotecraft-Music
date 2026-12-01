@@ -135,13 +135,7 @@ public final class RuntimeSetup {
         Path staging = Files.createTempDirectory(destination.getParent(), ".setup-");
         Path archive = staging.resolve("download"), binary = staging.resolve(destination.getFileName());
         try {
-            update(job, tool, new Item(Phase.DOWNLOADING, 0, asset.archiveBytes(), "downloading"));
-            files.download(asset, archive, job, count -> update(job, tool,
-                    new Item(Phase.DOWNLOADING, count, asset.archiveBytes(), "downloading")));
-            update(job, tool, new Item(Phase.VERIFYING, asset.archiveBytes(), asset.archiveBytes(), "archive_sha256"));
-            if (!files.matches(archive, asset.archiveBytes(), asset.archiveHash(), job)) {
-                throw new RuntimeFiles.Failure("archive_integrity");
-            }
+            downloadVerifiedArchive(job, asset, archive);
             update(job, tool, item(Phase.INSTALLING, "extracting"));
             RuntimeArchives.extract(asset, archive, binary, job);
             if (!files.matches(binary, asset.binaryBytes(), asset.binaryHash(), job)) {
@@ -163,6 +157,28 @@ public final class RuntimeSetup {
             }
         } finally {
             RuntimeFiles.clean(binary, archive, staging);
+        }
+    }
+
+    private void downloadVerifiedArchive(Job job, RuntimeCatalog.Asset asset, Path archive) throws IOException {
+        long bytes = asset.archiveBytes();
+        Tool tool = asset.tool();
+        for (int i = 0; ; i++) {
+            job.check();
+            update(job, tool, new Item(Phase.DOWNLOADING, 0, bytes, "downloading"));
+            try {
+                files.download(asset, asset.sources().get(i), archive, job, count -> update(job, tool,
+                        new Item(Phase.DOWNLOADING, count, bytes, "downloading")));
+                update(job, tool, new Item(Phase.VERIFYING, bytes, bytes, "archive_sha256"));
+                if (!files.matches(archive, bytes, asset.archiveHash(), job)) {
+                    throw new RuntimeFiles.Failure("archive_integrity");
+                }
+                return;
+            } catch (RuntimeFiles.Failure failure) {
+                job.check(); // Cancellation must not be treated as a failed mirror.
+                if (i + 1 == asset.sources().size()) throw failure;
+                Files.deleteIfExists(archive);
+            }
         }
     }
 

@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-version = '0.6.2'
+version = '0.6.3'
 
 apply from: 'gradle/bundled-netease.gradle'
 group = 'dev.emotecraftmusic'

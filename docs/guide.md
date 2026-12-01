@@ -13,7 +13,7 @@
 
 第一次可以在 **工具 → 播放测试音** 验证本机播放。客户端启动后在后台检测本机 Node.js 与支持 `libopus` 的 FFmpeg。如果缺少任一项，在主菜单打开运行时设置，确认后只下载缺失的组件。跳过不会影响进入游戏，且不再自动提示；之后可以从 **工作室 → 设置 → 运行时设置** 或 `/emusic runtime` 重开。下载存放在当前游戏实例的 `emotecraft-music/runtime/`，按组件、版本和平台隔离；不会修改系统 PATH。平台没有可下载构建时，手动安装兼容工具并将它加入启动器的 PATH，必要时重启启动器后重新检测。播放问题可参考[使用说明](../tools/music-tools/使用说明.md)。
 
-下载选项按操作系统和 CPU 架构匹配：Windows、macOS 和 Linux 各提供 x64 与 ARM64 构建。下载目录形如 `emotecraft-music/runtime/node/<版本>/<平台>/`。安装器会校验下载包和包内可执行文件，再检查工具能否在当前系统运行。老旧系统或与发布包不兼容的 Linux 发行版，可通过 PATH 提供适配自己的构建；已就绪的运行时可离线复用。
+下载选项按操作系统和 CPU 架构匹配：Windows、macOS 和 Linux 各提供 x64 与 ARM64 构建。下载目录形如 `emotecraft-music/runtime/node/<版本>/<平台>/`。每个缺失组件都先尝试清华大学 TUNA 镜像：Node.js 使用 `mirrors.tuna.tsinghua.edu.cn/nodejs-release/`，FFmpeg 使用 `mirrors.tuna.tsinghua.edu.cn/pypi/web/packages/`。如果镜像下载失败，或下载包的字节数、SHA-256 与内置固定值不符，安装器会丢弃该次下载并从对应上游重新下载（Node.js：`nodejs.org/dist/`；FFmpeg：`files.pythonhosted.org/packages/`）。上游包也必须通过相同的校验；安装器随后校验包内的可执行文件，再检查工具能否在当前系统运行。老旧系统或与发布包不兼容的 Linux 发行版，可通过 PATH 提供适配自己的构建；已就绪的运行时可离线复用。
 
 工作室播放条保留暂停、继续、停止和实际播放进度。播放普通有限时长音轨时，可点击或拖动进度条跳转；用 Tab 选中进度条后，← / → 每次跳转 5 秒，Home / End 跳到开头或接近结尾。加载中、未播放或循环音轨不支持跳转。游戏顶部的播放 HUD 显示当前曲名和来源，跟随 Minecraft 的隐藏 HUD 设置。若要关闭工作室动效，可将扭曲效果强度设为 0%，或使用 JVM 参数 `-Demotecraft_music.reduceMotion=true`。
 

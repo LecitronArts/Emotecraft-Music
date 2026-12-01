@@ -1,4 +1,7 @@
 {
+  "emotecraft_music.queue.playlist_notice_started": "Playlist started",
+  "emotecraft_music.queue.playlist_notice_preparing": "Preparing playlist playback…",
+  "emotecraft_music.queue.playlist_notice_failed": "Could not play playlist",
   "emotecraft_music.queue.mode.shuffle": "Shuffle",
   "emotecraft_music.queue.mode.shuffle_help": "Play each list entry once in random order, then stop.",
   "emotecraft_music.queue.play_playlist": "Play playlist",

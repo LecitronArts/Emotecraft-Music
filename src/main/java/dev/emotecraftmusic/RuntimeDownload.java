@@ -2,6 +2,7 @@ package dev.emotecraftmusic;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -25,9 +26,9 @@ final class RuntimeDownload {
     private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
-    static void fetch(RuntimeCatalog.Asset asset, Path target, RuntimeFiles.Check check, LongConsumer progress) throws IOException {
+    static void fetch(URI source, long archiveBytes, Path target, RuntimeFiles.Check check, LongConsumer progress) throws IOException {
         check.check();
-        var request = HttpRequest.newBuilder(asset.url()).timeout(Duration.ofSeconds(25))
+        var request = HttpRequest.newBuilder(source).timeout(Duration.ofSeconds(25))
                 .header("Accept-Encoding", "identity").GET().build();
         var future = CLIENT.sendAsync(request, HttpResponse.BodyHandlers.ofPublisher());
         var stream = new Stream();
@@ -39,7 +40,7 @@ final class RuntimeDownload {
             response.body().subscribe(stream);
             if (response.statusCode() != 200) throw new RuntimeFiles.Failure("download_http");
             long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-            if (length != -1 && length != asset.archiveBytes()) throw new RuntimeFiles.Failure("download_size");
+            if (length != -1 && length != archiveBytes) throw new RuntimeFiles.Failure("download_size");
             check.check();
             try (var output = FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 long count = 0, lastData = System.nanoTime();
@@ -55,7 +56,7 @@ final class RuntimeDownload {
                     for (ByteBuffer buffer : event.buffers) {
                         check.check();
                         int size = buffer.remaining();
-                        if (size > asset.archiveBytes() - count) throw new RuntimeFiles.Failure("download_size");
+                        if (size > archiveBytes - count) throw new RuntimeFiles.Failure("download_size");
                         while (buffer.hasRemaining()) output.write(buffer);
                         count += size;
                         if (size != 0) lastData = System.nanoTime();
@@ -63,7 +64,7 @@ final class RuntimeDownload {
                     progress.accept(count);
                     stream.next();
                 }
-                if (count != asset.archiveBytes()) throw new RuntimeFiles.Failure("download_size");
+                if (count != archiveBytes) throw new RuntimeFiles.Failure("download_size");
             }
         } catch (RuntimeFiles.Failure failure) {
             throw failure;

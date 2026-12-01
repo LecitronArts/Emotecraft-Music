@@ -228,7 +228,21 @@ public final class MusicMod implements ClientModInitializer {
                 }, () -> {}));
     }
 
+    private static final net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId PLAYLIST_TOAST =
+            new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId();
+
+    static void playlistNotice(Minecraft client, Component title, Component detail) {
+        net.minecraft.client.gui.components.toasts.SystemToast.addOrUpdate(client.gui.toastManager(), PLAYLIST_TOAST, title, detail);
+    }
+
     void playPlaylist(Minecraft client, java.util.List<TrackSource> songs, BiConsumer<Component, Boolean> report) {
+        startPlaylist(client, songs, (message, failed) -> {
+            report.accept(message, failed);
+            if (failed) playlistNotice(client, tr("emotecraft_music.queue.playlist_notice_failed"), message);
+        });
+    }
+
+    private void startPlaylist(Minecraft client, java.util.List<TrackSource> songs, BiConsumer<Component, Boolean> report) {
         if (songs.isEmpty()) {
             fail(report, tr("emotecraft_music.queue.playlist_empty"));
             return;
@@ -261,11 +275,22 @@ public final class MusicMod implements ClientModInitializer {
         long id = selection.entry().id();
         attempted.add(id);
         start(client, selection.source(), selection, (message, failed) -> {
-            report.accept(message, failed);
             if (failed && queue.canStart(selection) && queue.hasLoadFailure(id)) {
                 clearContinuation();
                 startPlaylistTrack(client, report, attempted);
+                return;
             }
+            if (failed) {
+                report.accept(message, true);
+                return;
+            }
+            // The selection is committed only after Emotecraft accepts playback.
+            boolean started = queue.currentListId() == id;
+            var title = tr(started ? "emotecraft_music.queue.playlist_notice_started"
+                    : "emotecraft_music.queue.playlist_notice_preparing");
+            var track = MusicText.title(selection.source());
+            playlistNotice(client, title, track);
+            report.accept(started ? title.copy().append(": ").append(track) : message, false);
         });
     }
 

@@ -3,6 +3,7 @@ package dev.emotecraftmusic;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -121,8 +122,8 @@ class RuntimeFiles {
         return dir.resolve(RuntimeCatalog.filename(asset.tool(), asset.platform()));
     }
 
-    void download(RuntimeCatalog.Asset asset, Path target, Check check, LongConsumer progress) throws IOException {
-        RuntimeDownload.fetch(asset, target, check, progress);
+    void download(RuntimeCatalog.Asset asset, URI source, Path target, Check check, LongConsumer progress) throws IOException {
+        RuntimeDownload.fetch(source, asset.archiveBytes(), target, check, progress);
     }
 
     boolean matches(Path file, long bytes, String hash, Check check) throws IOException {
