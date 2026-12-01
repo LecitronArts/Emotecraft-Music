@@ -1,0 +1,20 @@
+{
+  "emotecraft_music.clip.title": "Edit audio clip",
+  "emotecraft_music.clip.start": "Start",
+  "emotecraft_music.clip.end": "End",
+  "emotecraft_music.clip.fade_in": "Fade in",
+  "emotecraft_music.clip.fade_out": "Fade out",
+  "emotecraft_music.clip.cancel": "Back",
+  "emotecraft_music.clip.preview": "Preview",
+  "emotecraft_music.clip.stop": "Stop preview",
+  "emotecraft_music.clip.retry": "Retry",
+  "emotecraft_music.clip.apply": "Use clip",
+  "emotecraft_music.clip.estimated": "Estimated Opus size: %s / %s KiB",
+  "emotecraft_music.clip.actual": "Encoded Opus size: %s / %s KiB",
+  "emotecraft_music.clip.reading": "Reading audio duration…",
+  "emotecraft_music.clip.read_failed": "Could not read the audio duration.",
+  "emotecraft_music.clip.encoding": "Encoding clip…",
+  "emotecraft_music.clip.encode_failed": "Could not encode this clip.",
+  "emotecraft_music.clip.preview_failed": "Could not start the local preview.",
+  "emotecraft_music.clip.local_preview": "Preview playing only on this device."
+}

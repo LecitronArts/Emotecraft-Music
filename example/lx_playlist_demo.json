@@ -1,0 +1,22 @@
+{
+  "type": "playListPart_v2",
+  "data": {
+    "id": "emotecraft-demo",
+    "name": "Emotecraft demo playlist",
+    "list": [
+      {
+        "id": "demo_crowd",
+        "name": "Concert crowd",
+        "singer": "MDN Web Audio example",
+        "source": "demo",
+        "interval": null,
+        "meta": {
+          "songId": "crowd",
+          "albumName": "Web Audio demos",
+          "qualitys": [{ "type": "128k" }],
+          "_qualitys": { "128k": {} }
+        }
+      }
+    ]
+  }
+}

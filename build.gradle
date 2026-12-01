@@ -1,0 +1,125 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.19.4'
+}
+
+version = '0.5.21'
+
+apply from: 'gradle/bundled-ffmpeg.gradle'
+apply from: 'gradle/bundled-node.gradle'
+group = 'dev.emotecraftmusic'
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    maven { url = 'https://api.modrinth.com/maven' }
+    maven { url = 'https://repo.redlance.org/public' }
+    maven { url = 'https://repo.maven.apache.org/maven2/'; content { includeModule('org.lwjgl', 'lwjgl-nanovg') } }
+    mavenCentral()
+}
+
+configurations { studioNanoVG }
+
+dependencies {
+    // Match the LWJGL runtime shipped by Minecraft 26.3. The release JAR carries
+    // NanoVG and its platform natives, while LWJGL core is supplied by the game.
+    compileOnly 'org.lwjgl:lwjgl-nanovg:3.4.3'
+    studioNanoVG('org.lwjgl:lwjgl-nanovg:3.4.3') { transitive = false }
+    ['windows', 'windows-arm64', 'linux', 'linux-arm64', 'macos', 'macos-arm64'].each { platform ->
+        studioNanoVG("org.lwjgl:lwjgl-nanovg:3.4.3:natives-${platform}") { transitive = false }
+    }
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.19.5'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.160.5+26.3'
+    implementation 'maven.modrinth:emotecraft:TYkuVa5C'
+    implementation 'maven.modrinth:player-animation-library:lQIjpkZc'
+    compileOnly 'com.zigythebird.playeranim:PlayerAnimationLibCore:1.2.9+mc.26.3'
+    compileOnly 'org.redlance.common-utils:services:1.4.2'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand version: project.version }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+dependencies {
+    testRuntimeOnly 'org.redlance.common-utils:services:1.4.2'
+    testRuntimeOnly 'org.redlance.mochafloats:runtime:6.2.0'
+    testRuntimeOnly 'com.plasmoverse:concentus:1.0.0'
+}
+
+tasks.register('musicSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.MusicSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.register('musicPresetSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.MusicPresetSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.register('playbackHistorySmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.PlaybackHistorySmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.register('audioSourcesSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.AudioSourcesSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.register('playbackQueueSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.PlaybackQueueSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn musicSmoke, musicPresetSmoke, playbackHistorySmoke, playbackQueueSmoke, audioSourcesSmoke }
+
+tasks.register('customMusicSourcesSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.CustomMusicSourcesSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn customMusicSourcesSmoke }
+
+// Exercise the worker resource from the same JAR players receive, not the classes/resource folders.
+tasks.register('bundledCustomSourcesSmoke', JavaExec) {
+    dependsOn 'bundledModJar', testClasses
+    def release = tasks.named('bundledModJar', Zip)
+    classpath = files(release.flatMap { it.archiveFile }) + (sourceSets.test.runtimeClasspath - sourceSets.main.output)
+    mainClass = 'dev.emotecraftmusic.CustomMusicSourcesSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    if (System.getProperty('os.name').startsWith('Windows') && (System.getProperty('os.arch') in ['amd64', 'x86_64'])) {
+        // Windows implicitly consults the current directory too; use an isolated working directory.
+        workingDir temporaryDir
+        def isolatedPath = new File(temporaryDir, 'no-system-tools').absolutePath
+        setEnvironment(getEnvironment().findAll { key, value -> !key.equalsIgnoreCase('PATH') })
+        environment('PATH', isolatedPath)
+        systemProperty 'emusic.test.bundledNodePath', isolatedPath
+    }
+    def testScript = providers.environmentVariable('EMUSIC_QA_SCRIPT').orNull
+    if (testScript) args file(testScript).absolutePath
+}
+
+// MusicSmoke is a JavaExec smoke test, not a framework-discovered test.
+tasks.named('test') { failOnNoDiscoveredTests = false }
+
+// Fabric development launches from classes/resources, and release runs from the JAR.
+tasks.register('stageStudioNanoVG', Sync) {
+    from { configurations.studioNanoVG.collect { zipTree(it) } }
+    exclude 'META-INF/**', 'module-info.class'
+    into layout.buildDirectory.dir('studio-nanovg')
+}
+sourceSets.main.output.dir(tasks.named('stageStudioNanoVG'))

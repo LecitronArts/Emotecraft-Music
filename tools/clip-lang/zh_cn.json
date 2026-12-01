@@ -1,0 +1,20 @@
+{
+  "emotecraft_music.clip.title": "编辑音频片段",
+  "emotecraft_music.clip.start": "起点",
+  "emotecraft_music.clip.end": "终点",
+  "emotecraft_music.clip.fade_in": "淡入",
+  "emotecraft_music.clip.fade_out": "淡出",
+  "emotecraft_music.clip.cancel": "返回",
+  "emotecraft_music.clip.preview": "试听",
+  "emotecraft_music.clip.stop": "停止试听",
+  "emotecraft_music.clip.retry": "重试",
+  "emotecraft_music.clip.apply": "使用片段",
+  "emotecraft_music.clip.estimated": "预计 Opus 大小：%s / %s KiB",
+  "emotecraft_music.clip.actual": "实际 Opus 大小：%s / %s KiB",
+  "emotecraft_music.clip.reading": "正在读取音频时长…",
+  "emotecraft_music.clip.read_failed": "无法读取音频时长。",
+  "emotecraft_music.clip.encoding": "正在压缩片段…",
+  "emotecraft_music.clip.encode_failed": "无法压缩此片段。",
+  "emotecraft_music.clip.preview_failed": "无法开始本机试听。",
+  "emotecraft_music.clip.local_preview": "正在本机试听。"
+}

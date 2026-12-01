@@ -1,0 +1,99 @@
+// Provision the pinned third-party executable at build time, not in Minecraft.
+def ffmpegPins = layout.projectDirectory.file('gradle/ffmpeg.properties')
+def ffmpegWheel = providers.gradleProperty('ffmpegWheel').map { file(it) }
+def ffmpegResourcePath = 'emotecraftmusic/runtime/ffmpeg'
+def stagedFfmpeg = layout.buildDirectory.dir('bundled-ffmpeg')
+def sha256 = { File input ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    input.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        for (int count; (count = stream.read(buffer)) != -1;) digest.update(buffer, 0, count)
+    }
+    HexFormat.of().formatHex(digest.digest())
+}
+def stageFfmpeg = tasks.register('stageBundledFfmpeg') {
+    inputs.file(ffmpegPins).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files(ffmpegWheel.map { [it] }.orElse([])).withPathSensitivity(PathSensitivity.NONE)
+    outputs.dir(stagedFfmpeg)
+    def offline = gradle.startParameter.offline
+    doLast {
+        def pins = new Properties()
+        ffmpegPins.asFile.withInputStream { pins.load(it) }
+        def staging = temporaryDir.toPath()
+        def wheel = ffmpegWheel.getOrNull()
+        if (wheel == null) {
+            wheel = staging.resolve('imageio-ffmpeg.whl').toFile()
+            if (!wheel.isFile() || sha256(wheel) != pins['wheel.sha256']) {
+                if (offline) throw new GradleException('FFmpeg wheel required for a fresh offline build: use -PffmpegWheel=<path>.')
+                try {
+                    def connection = URI.create(pins['wheel.url']).toURL().openConnection()
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 30000
+                    connection.inputStream.withCloseable { input -> wheel.withOutputStream { input.transferTo(it) } }
+                } catch (IOException directFailure) {
+                    // System curl can use a different TLS/network configuration than the build JVM.
+                    try {
+                        def curl = System.getProperty('os.name').startsWith('Windows') ? 'curl.exe' : 'curl'
+                        def download = new ProcessBuilder(curl, '--fail', '--silent', '--show-error',
+                                '--connect-timeout', '20', '--max-time', '120', '--output', wheel.absolutePath,
+                                pins['wheel.url']).inheritIO().start()
+                        if (download.waitFor() != 0) throw new IOException('curl failed to download the pinned FFmpeg wheel.')
+                    } catch (IOException curlFailure) {
+                        curlFailure.addSuppressed(directFailure)
+                        throw new GradleException('Cannot download FFmpeg; supply the pinned wheel with -PffmpegWheel=<path>.', curlFailure)
+                    }
+                }
+            }
+        }
+        if (sha256(wheel) != pins['wheel.sha256']) throw new GradleException('FFmpeg wheel SHA-256 mismatch.')
+        def extracted = staging.resolve(pins['ffmpeg.name'])
+        new java.util.zip.ZipFile(wheel).withCloseable { zip ->
+            def entry = zip.getEntry(pins['wheel.entry'])
+            if (entry == null || entry.isDirectory() || entry.size != pins['ffmpeg.bytes'].toLong()) {
+                throw new GradleException('Pinned FFmpeg executable missing or wrong size.')
+            }
+            zip.getInputStream(entry).withCloseable {
+                java.nio.file.Files.copy(it, extracted, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        if (java.nio.file.Files.size(extracted) != pins['ffmpeg.bytes'].toLong() || sha256(extracted.toFile()) != pins['ffmpeg.sha256']) {
+            throw new GradleException('FFmpeg executable SHA-256 or size mismatch.')
+        }
+        def output = stagedFfmpeg.get().asFile
+        delete(output)
+        def resource = new File(output, ffmpegResourcePath).toPath()
+        java.nio.file.Files.createDirectories(resource)
+        java.nio.file.Files.copy(extracted, resource.resolve(pins['ffmpeg.name']))
+        resource.resolve('runtime.properties').toFile().withWriter('UTF-8') { out ->
+            ['ffmpeg.name', 'ffmpeg.bytes', 'ffmpeg.sha256'].each { key -> out.println("${key}=${pins[key]}") }
+        }
+    }
+}
+
+tasks.named('processResources') { from(stageFfmpeg) }
+
+// Loom rewrites its JAR manifest in place. Keep that step on the small mod
+// JAR; assemble the distributable only after Loom has finished with it.
+def baseModJar = tasks.named('jar') {
+    destinationDirectory = layout.buildDirectory.dir('unbundled-mod')
+    exclude "${ffmpegResourcePath}/**"
+}
+def releaseJar = tasks.register('bundledModJar', Zip) {
+    dependsOn baseModJar, stageFfmpeg
+    archiveBaseName = baseModJar.flatMap { it.archiveBaseName }
+    archiveVersion = baseModJar.flatMap { it.archiveVersion }
+    archiveExtension = 'jar'
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    from { zipTree(baseModJar.get().archiveFile.get().asFile) }
+    from(stageFfmpeg)
+}
+tasks.named('assemble') { dependsOn releaseJar }
+
+tasks.register('bundledFfmpegSmoke', JavaExec) {
+    dependsOn releaseJar, tasks.named('testClasses')
+    classpath = files(releaseJar.flatMap { it.archiveFile }) + (sourceSets.test.runtimeClasspath - sourceSets.main.output)
+    mainClass = 'dev.emotecraftmusic.AudioSourcesSmoke'
+    args '--bundled'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}

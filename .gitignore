@@ -1,0 +1,26 @@
+# Build products and local game state
+/.gradle/
+/build/
+/dist/
+/logs/
+/run/
+/runtime/
+/output/
+/music-placeholder-demo.zip
+
+# Python and IDE state
+__pycache__/
+*.py[cod]
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Machine-local configuration and credentials
+.env
+.env.*
+!.env.example
+/local.properties
+*.jks
+*.keystore

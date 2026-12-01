@@ -1,0 +1,26 @@
+package dev.emotecraftmusic;
+
+import java.util.Objects;
+
+record TrackSource(Kind kind, String value, String title) {
+    enum Kind { LIBRARY, DEMO, FILE, URL, SOURCE }
+
+    TrackSource {
+        Objects.requireNonNull(kind);
+        if (value == null || value.isBlank() || value.length() > 8192) throw new IllegalArgumentException("Invalid audio source.");
+        if (title == null || title.isBlank()) title = kind.name();
+        title = title.replaceAll("[\\p{Cc}\\p{Cf}]", " ").strip();
+        if (title.length() > 180) title = title.substring(0, 180);
+    }
+
+    // The retired provider's track IDs cannot be resolved by an arbitrary installed script.
+    static boolean isRetiredTrackEntry(com.google.gson.JsonElement entry) {
+        return entry instanceof com.google.gson.JsonObject record
+                && record.get("source") instanceof com.google.gson.JsonObject track
+                && track.get("kind") instanceof com.google.gson.JsonPrimitive kind
+                && kind.isString() && "NETEASE".equals(kind.getAsString());
+    }
+
+    static TrackSource library(String id) { return new TrackSource(Kind.LIBRARY, id, id); }
+    static TrackSource demo() { return new TrackSource(Kind.DEMO, "demo", "Demo"); }
+}
