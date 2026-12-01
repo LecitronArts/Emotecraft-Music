@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-version = '0.5.21'
+version = '0.6.1'
 
 apply from: 'gradle/bundled-ffmpeg.gradle'
 apply from: 'gradle/bundled-node.gradle'
