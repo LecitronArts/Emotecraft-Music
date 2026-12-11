@@ -85,10 +85,11 @@ final class LxPlaylist {
     static JsonObject musicInfo(JsonElement element) {
         if (!(element instanceof JsonObject row)) return null;
         String source = string(row.get("source"));
-        if (source == null || "local".equals(source) || string(row.get("name")) == null) return null;
+        if (source == null || string(row.get("name")) == null) return null;
         if (row.get("meta") instanceof JsonObject meta) return identity(meta.get("songId")) ? row : null;
         // Older exports use songmid/types at the top level. LX delivers the modern shape to scripts.
         var songId = row.get("songmid");
+        if ("local".equals(source) && !identity(songId)) songId = row.get("filePath");
         if (!identity(songId)) return null;
         var music = new JsonObject();
         copy(row, music, "name", "singer", "source", "interval", "isrc", "ISRC");
@@ -100,6 +101,10 @@ final class LxPlaylist {
         copyAs(row, meta, "_types", "_qualitys");
         String id = source + "_" + songId.getAsString();
         switch (source) {
+            case "local" -> {
+                copy(row, meta, "filePath", "ext");
+                if (!meta.has("filePath")) meta.add("filePath", songId);
+            }
             case "kg" -> {
                 copy(row, meta, "hash", "albumAudioId");
                 String hash = string(row.get("hash"));
@@ -131,6 +136,13 @@ final class LxPlaylist {
         if (!result.has("types")) result.add("types", new JsonArray());
         if (!result.has("_types")) result.add("_types", new JsonObject());
         switch (platform) {
+            case "local" -> {
+                alias(meta, result, "filePath", "filePath");
+                alias(meta, result, "ext", "ext");
+                result.addProperty("albumId", "");
+                result.add("types", new JsonArray());
+                result.add("_types", new JsonObject());
+            }
             case "kg" -> {
                 alias(meta, result, "hash", "hash");
                 alias(meta, result, "albumAudioId", "albumAudioId");

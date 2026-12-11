@@ -9,6 +9,7 @@ final class StudioActionButton extends Button {
     private final boolean primary;
     private final String leadingIcon;
     private TrackSource track;
+    private boolean selected;
     private final StudioMotion.Control motion = new StudioMotion.Control();
 
     StudioActionButton(int x, int y, int width, Component name, boolean primary, OnPress action) {
@@ -23,6 +24,8 @@ final class StudioActionButton extends Button {
 
     void setTrackArtwork(TrackSource track) { this.track = track; }
 
+    void setChoiceSelected(boolean selected) { this.selected = selected; }
+
     @Override public void onPress(InputWithModifiers event) {
         motion.press();
         super.onPress(event);
@@ -30,9 +33,10 @@ final class StudioActionButton extends Button {
 
     @Override protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float delta) {
         int x = getX(), y = getY(), w = getWidth(), h = getHeight();
-        boolean filled = active && primary;
-        if (leadingIcon == null) StudioSkin.control(g, x, y, w, h, active, filled);
-        else StudioSkin.draw(g, "row", x, y, w, h);
+        boolean filled = selected || (active && primary);
+        if (leadingIcon != null) StudioSkin.draw(g, "row", x, y, w, h);
+        else if (selected && !active) StudioSkin.draw(g, "action", x, y, w, h, 0.65f);
+        else StudioSkin.control(g, x, y, w, h, active, filled);
         motion.overlay(g, x, y, w, h, active && isHovered(), active && isFocused());
         var text = StudioNanoVG.get();
         int color = filled ? StudioPalette.ON_ACCENT : active ? StudioPalette.LABEL : StudioPalette.TERTIARY;

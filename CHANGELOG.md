@@ -1,4 +1,26 @@
-# Emotecraft Music 更新日志（0.6.1–0.6.3）
+# Emotecraft Music 更新日志（0.6.1–0.6.6）
+
+## 0.6.6 · 2026-12-11
+
+- **SSTV 图像传输**支持数字 OFDM 和 Robot 36。数字模式逐条发送图像，每条通过校验后即可显示，最长边 2048 像素，并按图像复杂度自动压缩或缩放。接收端需安装本 Mod，联机链路需支持 Emotecraft Opus 音轨同步。
+- **Windows 聊天朗读**可在「工具 → 聊天朗读」开启。系统语音朗读自己发送的普通聊天，本机 HUD 随播放进度显示字幕。默认关闭，播放忙碌时跳过本次朗读。
+- **队列与本地歌单**支持重启恢复队列、从队列另存歌单、收藏不同音源的曲目，以及用本地歌单替换队列。导入的洛雪歌单也可整单播放。
+- **音源与播放**改进洛雪桌面版脚本及歌单兼容性。跨平台自动回退要求 ISRC 匹配，并核对歌名、歌手和时长。音轨在播放前预解码，模组歌曲播放期间原版背景音乐渐弱，暂停、停止或播完后恢复。
+- **安装兼容性**为 Minecraft 26.3 / Fabric、Java 25+、Emotecraft 3.6.0-a.build.181（Alpha）和 Player Animation Library 1.3.0+mc.26.x。升级时请移除旧版 JAR，并一并更新 Emotecraft 和 Player Animation Library。
+
+## 0.6.5
+
+- Windows 新增「工具 → 聊天朗读」开关，默认关闭。启用后，本机用系统语音合成自己发送的普通聊天，再用 FFmpeg 编为 Opus 并通过 Emotecraft 播放。中文优先使用已安装的中文语音，播放忙碌时跳过本次朗读。
+- 工作室新增 SSTV 图像传输。支持从文件选择图片，经 Robot 36 编码后通过 Emotecraft 发送，接收端逐步解码并在游戏中显示图像。
+- 播放队列支持跨重启恢复。新增本地歌单，可收藏不同音源的歌曲、从当前队列另存歌单，并将歌单载入队列。导入的自定义歌单可直接整单播放。
+- 改进洛雪桌面版脚本与歌单兼容性，支持更多请求格式与曲目元数据。跨平台自动回退需匹配 ISRC，并校验歌名、歌手与时长。
+- 播放前预解码 Opus。Emotecraft Music 音频播放时，原版背景音乐会渐弱，暂停、停止或播完后恢复。
+
+## 0.6.4
+
+- 适配 [Emotecraft 3.6.0-a.build.181](https://github.com/KosmX/emotes/releases/tag/3.6.0-a.build.181)（Alpha），配套 [Player Animation Library 1.3.0+mc.26.x](https://modrinth.com/mod/player-animation-library/version/fN0Xg4Uq)。Emotecraft Music 仍面向 Minecraft 26.3 / Fabric。
+- 上游新增「石头、剪刀、布！」内置表情；PAL 增加自定义骨骼模型、Bedrock Molang 查询和上下文，以及 JPEG XL / WebP 表情图标支持。Molang 查询注册和值语义有不兼容变更，旧自定义表情建议重测。
+- 上游修复表情预览被列表背景盖住的问题，并修复新版 NeoForge 的表情音频通道注入；后者不等于本音乐 Mod 支持 NeoForge。
 
 ## 0.6.3
 

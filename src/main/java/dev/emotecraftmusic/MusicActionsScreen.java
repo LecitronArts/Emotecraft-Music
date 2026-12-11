@@ -1,6 +1,7 @@
 package dev.emotecraftmusic;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -11,6 +12,10 @@ final class MusicActionsScreen extends StudioListPanel {
     private final TrackSource track;
     private Component status;
     private boolean error;
+    private Button playback;
+    private Button chatSpeech;
+    private SstvScreen sstvScreen;
+    private boolean showsCancel;
 
     MusicActionsScreen(Screen parent, MusicMod music, TrackSource track) {
         super(parent, music, track == null ? tr("emotecraft_music.actions.tools") : MusicText.title(track));
@@ -21,7 +26,7 @@ final class MusicActionsScreen extends StudioListPanel {
         super.init();
         span = Math.min(286, span);
         left = (width - span) / 2;
-        int panelHeight = Math.min(181, height - 12);
+        int panelHeight = Math.min(track == null ? 181 : 198, height - 12);
         top = (height - panelHeight) / 2;
         bottom = top + panelHeight;
         int half = (span - 6) / 2;
@@ -30,8 +35,17 @@ final class MusicActionsScreen extends StudioListPanel {
             action("queue", left, actions, half, this::showQueue);
             action("presets", left + half + 6, actions, span - half - 6, () -> show(new MusicPresetScreen(this, music)));
             action("settings", left, actions + 28, half, () -> show(new MusicPreferencesScreen(this, music)));
-            action("demo", left + half + 6, actions + 28, span - half - 6,
-                    () -> music.start(minecraft, TrackSource.demo(), this::report));
+            playback = button(tr("emotecraft_music.actions.demo"), left + half + 6, actions + 28, span - half - 6,
+                    this::playOrCancel);
+            chatSpeech = button(Component.empty(), left, actions + 56, half, () -> {
+                status = null;
+                music.toggleChatSpeech(this::report);
+                tickWindow();
+            });
+            chatSpeech.active = ChatSpeech.supported();
+            var sstv = button(SstvPanel.label("tab"), left + half + 6, actions + 56, span - half - 6,
+                    this::showSstv);
+            tooltip(sstv, SstvPanel.label("title"));
         } else {
             action("append", left, actions, half, () -> add(false));
             action("play_next", left + half + 6, actions, span - half - 6, () -> add(true));
@@ -41,13 +55,30 @@ final class MusicActionsScreen extends StudioListPanel {
             MusicScreen studio = studioParent();
             boolean clip = track.kind() == TrackSource.Kind.NETEASE_ONLINE && studio != null;
             int slot = (span - (details && clip ? 12 : details || clip ? 6 : 0)) / (1 + (details ? 1 : 0) + (clip ? 1 : 0));
-            action("play", left, actions + 56, slot, () -> music.start(minecraft, track, this::report));
+            playback = button(tr("emotecraft_music.actions.play"), left, actions + 56, slot, this::playOrCancel);
             if (details) button(tr("emotecraft_music.song.lyrics"), left + slot + 6, actions + 56, slot,
                     () -> show(new OnlineSongScreen(this, music, track)));
             if (clip) action("clip", left + (slot + 6) * (details ? 2 : 1), actions + 56, slot,
                     () -> studio.openClip(track));
+            button(MusicLocalPlaylistPanel.label("add_to"), left, actions + 81, span,
+                    () -> show(new PlaylistPickerScreen(this, music, track)));
         }
         button(tr("emotecraft_music.studio.back"), left, bottom - 29, Math.min(64, span), this::onClose);
+        tickWindow();
+    }
+
+    private void playOrCancel() {
+        if (showsCancel) music.cancelLoading(minecraft, this::report);
+        else if (!music.busy()) music.start(minecraft, track == null ? TrackSource.demo() : track, this::report);
+        tickWindow();
+    }
+
+    @Override protected void tickWindow() {
+        if (chatSpeech != null) chatSpeech.setMessage(tr(!chatSpeech.active ? "emotecraft_music.chat_speech.unavailable"
+                : music.chatSpeechEnabled() ? "emotecraft_music.chat_speech.on" : "emotecraft_music.chat_speech.off"));
+        showsCancel = music.busy();
+        playback.setMessage(tr(showsCancel ? "emotecraft_music.studio.cancel"
+                : track == null ? "emotecraft_music.actions.demo" : "emotecraft_music.actions.play"));
     }
 
     private void action(String label, int x, int y, int w, Runnable press) {
@@ -65,6 +96,11 @@ final class MusicActionsScreen extends StudioListPanel {
         (studio == null ? new MusicScreen(music) : studio).showQueue(minecraft);
     }
 
+    private void showSstv() {
+        if (sstvScreen == null) sstvScreen = new SstvScreen(this, music);
+        show(sstvScreen);
+    }
+
     private void show(Screen screen) { minecraft.gui.setScreen(screen); }
 
     private void add(boolean next) {
@@ -73,7 +109,7 @@ final class MusicActionsScreen extends StudioListPanel {
         report(tr("emotecraft_music.actions.queued", music.queue().entries().size()), false);
     }
 
-    private void report(Component message, boolean failed) {
+    void report(Component message, boolean failed) {
         status = message;
         error = failed;
     }

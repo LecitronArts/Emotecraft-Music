@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-version = '0.6.3'
+version = '0.6.6'
 
 apply from: 'gradle/bundled-netease.gradle'
 group = 'dev.emotecraftmusic'
@@ -28,10 +28,12 @@ dependencies {
     minecraft 'com.mojang:minecraft:26.3'
     implementation 'net.fabricmc:fabric-loader:0.19.5'
     implementation 'net.fabricmc.fabric-api:fabric-api:0.160.5+26.3'
-    implementation 'maven.modrinth:emotecraft:TYkuVa5C'
-    implementation 'maven.modrinth:player-animation-library:lQIjpkZc'
-    compileOnly 'com.zigythebird.playeranim:PlayerAnimationLibCore:1.2.9+mc.26.3'
-    compileOnly 'org.redlance.common-utils:services:1.4.2'
+    // Modrinth version IDs: Emotecraft 3.6.0-a.build.181 and PAL 1.3.0+mc.26.x.
+    implementation 'maven.modrinth:emotecraft:jjfj4MtR'
+    implementation 'maven.modrinth:player-animation-library:fN0Xg4Uq'
+    // PAL's merged JAR already includes playeranimcore. Mocha and services are nested.
+    compileOnly 'org.redlance.mochafloats:runtime:6.3.0'
+    compileOnly 'org.redlance.common-utils:services:1.5.2'
 }
 
 java {
@@ -48,8 +50,10 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 dependencies {
-    testRuntimeOnly 'org.redlance.common-utils:services:1.4.2'
-    testRuntimeOnly 'org.redlance.mochafloats:runtime:6.2.0'
+    // Standalone JavaExec tests do not have Fabric Loader to load nested libraries.
+    testRuntimeOnly 'org.redlance.common-utils:services:1.5.2'
+    testRuntimeOnly 'org.redlance.smalt:smalt:0.1.0-pal.5'
+    testImplementation 'org.redlance.mochafloats:runtime:6.3.0'
     testRuntimeOnly 'com.plasmoverse:concentus:1.0.0'
 }
 
@@ -83,7 +87,13 @@ tasks.register('playbackQueueSmoke', JavaExec) {
     mainClass = 'dev.emotecraftmusic.PlaybackQueueSmoke'
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
 }
-tasks.named('check') { dependsOn musicSmoke, musicPresetSmoke, playbackHistorySmoke, playbackQueueSmoke, audioSourcesSmoke }
+tasks.register('localPlaylistsSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.LocalPlaylistsSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+tasks.named('check') { dependsOn musicSmoke, musicPresetSmoke, playbackHistorySmoke, playbackQueueSmoke, localPlaylistsSmoke, audioSourcesSmoke }
 
 tasks.register('customMusicSourcesSmoke', JavaExec) {
     dependsOn testClasses
@@ -142,3 +152,13 @@ tasks.register('runtimeSetupSmoke', JavaExec) {
     if (assetDir) args '--assets', file(assetDir).absolutePath
 }
 tasks.named('check') { dependsOn runtimeSetupSmoke }
+
+tasks.register('sstvSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.SstvSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def ffmpeg = providers.gradleProperty('sstvFfmpeg').orNull
+    if (ffmpeg != null) args ffmpeg
+}
+tasks.named('check') { dependsOn sstvSmoke }

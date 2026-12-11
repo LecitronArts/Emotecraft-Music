@@ -1,5 +1,7 @@
 package dev.emotecraftmusic;
 
+import com.zigythebird.playeranimcore.animation.Animation;
+
 import io.github.kosmx.emotes.common.CommonData;
 import io.github.kosmx.emotes.common.network.EmotePacket;
 import io.github.kosmx.emotes.common.network.PacketBound;
@@ -12,9 +14,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** Tests the demo and the actual 3.5.0-b.build.179 packet codecs without launching Minecraft. */
+/** Tests the demo and the pinned upstream Emotecraft packet codecs without launching Minecraft. */
 public final class MusicSmoke {
     public static void main(String[] args) throws Exception {
         verifyDisplaySpacing();
@@ -27,6 +32,8 @@ public final class MusicSmoke {
         verifyHudLyricTopFade();
         verifyLyricViewportMotion();
         verifyPlaybackTimeline();
+        verifyBackgroundMusicDucking();
+        verifyDirectLinkLength();
         var dir = Files.createTempDirectory("emotecraft-music-test-");
         var file = dir.resolve("custom.opus");
         var bad = dir.resolve("bad.opus");
@@ -42,6 +49,14 @@ public final class MusicSmoke {
             var animation = tracks.load("custom");
             require(animation.length() == 26 && animation.boneAnimations().isEmpty(), "no transform tracks, length 26 ticks");
             require(!animation.uuid().equals(tracks.demo().uuid()), "distinct emote play UUIDs");
+            var audio = (OpusSound) animation.data().getRaw(SongPacket.OPUS_KEY);
+            // Emotecraft reads the moving animation offset when this future completes.
+            // A cold decode here can therefore discard the intro before the stream exists.
+            var prepared = PreparedMusic.decode(animation);
+            var atStart = audio.decoded(() -> false).resultNow();
+            require(atStart == prepared.pcm(), "startup reuses the retained PCM without decoding again");
+            require(atStart.samples().length == audio.playable(), "all playable samples are ready at startup");
+            verifyDecodeBackpressure(atStart);
             reject(tracks, "../custom");
             reject(tracks, "missing");
             reject(tracks, "bad");
@@ -52,6 +67,7 @@ public final class MusicSmoke {
             var fromServer = new EmotePacket.Builder().configureToStreamEmote(atServer.data.emoteData, UUID.randomUUID()).build();
             var atListener = roundTrip(fromServer, PacketBound.CLIENT);
             verifyAudio(atListener, animation.uuid());
+            verifyLocalPlaybackEcho(atServer.data.emoteData, animation.uuid(), tracks.demo().uuid());
             System.out.println("PASS: local import, rejection of invalid files, empty-bone animation and Opus in both Emotecraft packet directions");
         } finally {
             Files.deleteIfExists(file);
@@ -61,6 +77,46 @@ public final class MusicSmoke {
         }
         String cache = System.getenv("EMUSIC_TEST_FFMPEG_CACHE");
         if (cache != null) verifyTranscode(cache);
+    }
+
+    private static void verifyLocalPlaybackEcho(Animation serverAnimation, UUID played, UUID otherAnimation) {
+        var echoes = new LocalPlaybackEchoes();
+        var local = UUID.randomUUID();
+        var remote = UUID.randomUUID();
+        var packet = new EmotePacket.Builder().configureToStreamEmote(serverAnimation, local).build();
+        var returned = roundTrip(packet, PacketBound.CLIENT).data;
+        require(!echoes.isEcho(returned.player, returned.emoteData.uuid(), returned.isForced),
+                "an unissued play still reaches Emotecraft");
+        echoes.remember(local, played);
+        require(echoes.isEcho(returned.player, returned.emoteData.uuid(), returned.isForced),
+                "a relayed copy of an already started play must not start audio again");
+        require(echoes.isEcho(local, played, false), "a second relay copy is still an echo");
+        require(!echoes.isEcho(remote, played, false), "another player's playback is independent");
+        require(!echoes.isEcho(local, otherAnimation, false), "another animation is independent");
+        require(!echoes.isEcho(local, played, true), "server-forced playback is independent");
+        echoes.clear();
+        require(!echoes.isEcho(local, played, false), "the next connection starts without old plays");
+        System.out.println("PASS: reject a relayed local play after an Emotecraft packet round trip");
+    }
+
+    private static void verifyBackgroundMusicDucking() {
+        var envelope = new MusicDucking();
+        require(!envelope.update(false, 1000) && envelope.gain() == 1f, "idle vanilla gain");
+        require(!envelope.update(true, 1100) && envelope.gain() == 1f, "attack starts continuously");
+        require(envelope.update(true, 1325) && Math.abs(envelope.gain() - 0.5f) < 1e-6f, "attack midpoint");
+        require(envelope.update(true, 1550) && envelope.gain() == 0f, "attack settles at exact silence");
+        require(!envelope.update(true, 1600), "steady duck does not refresh the mixer");
+        require(!envelope.update(false, 1600), "release starts continuously");
+        require(envelope.update(false, 2050) && Math.abs(envelope.gain() - 0.5f) < 1e-6f, "release midpoint");
+        float gain = envelope.gain();
+        require(!envelope.update(true, 2050) && envelope.gain() == gain, "resume does not jump");
+        require(envelope.update(true, 2250) && envelope.gain() < gain && envelope.gain() > MusicDucking.DUCKED_GAIN,
+                "resume reverses the fade");
+        gain = envelope.gain();
+        require(!envelope.update(false, 2250) && envelope.gain() == gain, "stop during attack does not jump");
+        require(envelope.update(false, 3150) && envelope.gain() == 1f, "release restores unity exactly");
+        require(!envelope.update(false, 3200), "steady idle does not refresh the mixer");
+        System.out.println("PASS: background music fade-out, fade-in, endpoints and continuous reversal");
     }
 
     private static void verifyTrackLabels() {
@@ -456,7 +512,7 @@ public final class MusicSmoke {
 
     private static void verifyStudioLayout() {
         int navCount = MusicScreen.navigationCount();
-        require(navCount == 5, "both providers share one navigation slot");
+        require(navCount == 5, "both providers share one navigation slot and SSTV opens from Tools");
         for (int width : new int[]{240, 320, 441, 442, 640, 960}) {
             for (int height = 180; height <= 480; height++) {
                 var layout = StudioLayout.fit(width, height);
@@ -539,7 +595,7 @@ public final class MusicSmoke {
         require(StudioTypography.separateScripts("𠀀Inter").equals("𠀀 Inter"), "supplementary Han glyph");
     }
 
-    private static EmotePacket roundTrip(EmotePacket packet, PacketBound side) {
+    static EmotePacket roundTrip(EmotePacket packet, PacketBound side) {
         var buf = Unpooled.buffer();
         try {
             packet.write(buf, side);
@@ -564,6 +620,67 @@ public final class MusicSmoke {
             throw new AssertionError("unexpected acceptance: " + id);
         } catch (IOException expected) {
             // Rejected before triggering an emote.
+        }
+    }
+
+    private static void verifyDirectLinkLength() throws IOException {
+        String link = "https://example.com/" + "\u97f3".repeat(1_000);
+        try {
+            AudioSources.link(link);
+            throw new AssertionError("oversized normalized URL accepted");
+        } catch (MusicText.Failure expected) {
+            require(expected.message().getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents,
+                    "oversized normalized URL produces a localized validation error");
+        }
+
+        String limit = "https://example.com/";
+        limit += "a".repeat(TrackSource.MAX_VALUE_LENGTH - limit.length());
+        require(AudioSources.link(limit).value().equals(limit), "normalized link at the limit remains valid");
+    }
+
+    private static void verifyDecodeBackpressure(OpusSound.DecodedSound pcm) throws Exception {
+        var attempts = new AtomicInteger();
+        var ready = PreparedMusic.awaitDecoded(cancelled -> attempts.incrementAndGet() == 1
+                ? CompletableFuture.failedFuture(new RejectedExecutionException("queue full"))
+                : CompletableFuture.completedFuture(pcm));
+        require(ready == pcm && attempts.get() == 2, "temporary decode saturation retries");
+
+        attempts.set(0);
+        var failure = new IOException("invalid Opus");
+        try {
+            PreparedMusic.awaitDecoded(cancelled -> {
+                attempts.incrementAndGet();
+                return CompletableFuture.failedFuture(failure);
+            });
+            throw new AssertionError("invalid audio should fail without retry");
+        } catch (IOException e) {
+            require(e.getCause() == failure && attempts.get() == 1, "decode failures other than saturation are not retried");
+        }
+
+        attempts.set(0);
+        var requested = new CompletableFuture<java.util.function.BooleanSupplier>();
+        var interrupted = new CompletableFuture<Void>();
+        var worker = Thread.ofVirtual().start(() -> {
+            try {
+                PreparedMusic.awaitDecoded(cancelled -> {
+                    attempts.incrementAndGet();
+                    requested.complete(cancelled);
+                    return CompletableFuture.failedFuture(new RejectedExecutionException("queue full"));
+                });
+                interrupted.completeExceptionally(new AssertionError("decode retry returned after cancellation"));
+            } catch (InterruptedException e) {
+                interrupted.complete(null);
+            } catch (IOException e) {
+                interrupted.completeExceptionally(e);
+            }
+        });
+        try {
+            var cancelled = requested.get(5, TimeUnit.SECONDS);
+            worker.interrupt();
+            interrupted.get(5, TimeUnit.SECONDS);
+            require(cancelled.getAsBoolean(), "cancellation signals the upstream decoder");
+        } finally {
+            worker.interrupt();
         }
     }
 

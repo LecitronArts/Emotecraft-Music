@@ -72,6 +72,19 @@ final class OnlineTrackDetails {
         return new Lyrics(timed, List.of());
     }
 
+    static Lyrics loadLyrics(TrackSource source, Track track, AudioSources sources) throws IOException, InterruptedException {
+        if (source.kind() == TrackSource.Kind.SOURCE && track.platform().equals("local")) {
+            var result = sources.custom().localLyrics(source.value());
+            if (result != null) return lyricText(field(result, "lyric"), field(result, "tlyric"));
+        }
+        return loadLyrics(track, sources.netease());
+    }
+
+    static TimedLyrics lyrics(TrackSource source, Track track, AudioSources sources) throws InterruptedException {
+        try { return loadLyrics(source, track, sources).timed(); }
+        catch (IOException | IllegalArgumentException e) { return TimedLyrics.parse(""); }
+    }
+
     private static Lyrics lyricText(String lrc, String translation) {
         var timed = TimedLyrics.parse(lrc, translation);
         if (!timed.lines().isEmpty()) return new Lyrics(timed, List.of());
@@ -138,6 +151,19 @@ final class OnlineTrackDetails {
 
     static int[] cover(Track track) throws InterruptedException {
         return coverPrepared(presentation(track));
+    }
+
+    static int[] coverPrepared(TrackSource source, Track track, AudioSources sources) throws InterruptedException {
+        if (source.kind() == TrackSource.Kind.SOURCE && track.platform().equals("local")) {
+            try {
+                var picture = sources.custom().localPicture(source.value());
+                if (picture != null) {
+                    var pixels = image(picture.toASCIIString());
+                    if (pixels != null) return pixels;
+                }
+            } catch (IOException ignored) { }
+        }
+        return coverPrepared(track);
     }
 
     static int[] coverPrepared(Track track) throws InterruptedException {

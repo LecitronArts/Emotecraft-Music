@@ -53,7 +53,7 @@ abstract class StudioListPanel extends StudioWindow {
                 if (client.gui.screen() != this || request != worker) return;
                 request = null;
                 apply.run();
-                rebuildWidgets();
+                if (client.gui.screen() == this) rebuildWidgets();
             });
         });
         request.start();

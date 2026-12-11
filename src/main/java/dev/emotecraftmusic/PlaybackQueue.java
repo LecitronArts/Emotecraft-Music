@@ -7,11 +7,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** In-memory playlist and navigation history, confined to the client thread. */
 final class PlaybackQueue {
     private static final int HISTORY_LIMIT = 100;
 
+    private final Consumer<List<TrackSource>> onChange;
     private final List<Entry> rows = new ArrayList<>();
     private final List<Entry> history = new ArrayList<>();
     private final Set<Long> loadFailures = new HashSet<>();
@@ -23,7 +25,7 @@ final class PlaybackQueue {
     // Boundary between played rows and the next row. It survives removal of the current row.
     private int nextIndex;
 
-    record Entry(long id, TrackSource source) {}
+    record Entry(long id, TrackSource source, MusicPreset preset) {}
 
     private enum Origin { QUEUE, HISTORY }
 
@@ -52,13 +54,29 @@ final class PlaybackQueue {
         }
     }
 
+    PlaybackQueue() { this(null); }
+
+    PlaybackQueue(Consumer<List<TrackSource>> onChange) { this.onChange = onChange; }
+
     int size() { return rows.size(); }
+
+    List<TrackSource> sources() { return rows.stream().map(Entry::source).toList(); }
+
+    private void changed() {
+        if (onChange != null) onChange.accept(sources());
+    }
 
     List<Entry> entries() {
         return List.copyOf(rows);
     }
 
     void replace(List<TrackSource> sources) {
+        restoreRows(sources);
+        changed();
+    }
+
+    /** Initialize the visible list without saving or starting playback. */
+    void restoreRows(List<TrackSource> sources) {
         var snapshot = List.copyOf(sources);
         rows.clear();
         loadFailures.clear();
@@ -67,7 +85,7 @@ final class PlaybackQueue {
         playNextId = 0;
         playbackRevision++;
         resetShuffle();
-        snapshot.forEach(this::append);
+        for (var source : snapshot) rows.add(newEntry(source));
     }
 
     void resetShuffle() { shuffleRemaining = null; }
@@ -82,6 +100,7 @@ final class PlaybackQueue {
         Entry entry = newEntry(source);
         rows.add(entry);
         addToShuffle(entry);
+        changed();
         return entry;
     }
 
@@ -90,6 +109,7 @@ final class PlaybackQueue {
         rows.add(nextIndex, entry);
         addToShuffle(entry);
         playNextId = entry.id();
+        changed();
         return entry;
     }
 
@@ -101,6 +121,7 @@ final class PlaybackQueue {
         if (index < nextIndex) nextIndex--;
         loadFailures.remove(id);
         if (playNextId == id) playNextId = 0;
+        changed();
         return true;
     }
 
@@ -118,6 +139,7 @@ final class PlaybackQueue {
                 if (destinationIndex < nextIndex) nextIndex++;
             }
             playNextId = 0;
+            changed();
         }
         return true;
     }
@@ -214,7 +236,11 @@ final class PlaybackQueue {
     }
 
     Entry started(TrackSource source) {
-        Entry entry = newEntry(source);
+        return started(source, null);
+    }
+
+    Entry started(TrackSource source, MusicPreset preset) {
+        Entry entry = new Entry(nextId++, Objects.requireNonNull(source), preset);
         recordStart(entry);
         return entry;
     }
@@ -228,7 +254,7 @@ final class PlaybackQueue {
     }
 
     private Entry newEntry(TrackSource source) {
-        return new Entry(nextId++, Objects.requireNonNull(source));
+        return new Entry(nextId++, Objects.requireNonNull(source), null);
     }
 
     private int indexOf(long id) {

@@ -1,0 +1,103 @@
+package dev.emotecraftmusic;
+
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import static dev.emotecraftmusic.MusicText.tr;
+
+final class PlaylistNameScreen extends StudioListPanel {
+    private final UUID editing;
+    private final Supplier<List<TrackSource>> tracks;
+    private final Consumer<UUID> saved;
+    private String name;
+    private EditBox input;
+    private Button save;
+    private Component error;
+
+    PlaylistNameScreen(Screen parent, MusicMod music, LocalPlaylists.Playlist playlist,
+                       Supplier<List<TrackSource>> tracks, Consumer<UUID> saved) {
+        super(parent, music, MusicLocalPlaylistPanel.label(playlist == null ? "new" : "rename"));
+        this.editing = playlist == null ? null : playlist.id();
+        this.name = playlist == null ? "" : playlist.name();
+        this.tracks = tracks;
+        this.saved = saved;
+    }
+
+    @Override protected void init() {
+        super.init();
+        span = Math.min(span, 286);
+        left = (width - span) / 2;
+        int panelHeight = Math.min(height - 12, 142);
+        top = (height - panelHeight) / 2;
+        bottom = top + panelHeight;
+        var description = MusicLocalPlaylistPanel.label("name");
+        input = addRenderableWidget(new EditBox(new StudioInputFont(font), left + 8,
+                fieldY() + 10 - StudioInputFont.CENTER_OFFSET, span - 16, 13, description));
+        input.setBordered(false);
+        input.setMaxLength(LocalPlaylists.MAX_NAME);
+        input.setHint(description.copy().withStyle(style -> style.withColor(StudioPalette.SECONDARY)));
+        input.setTextColor(StudioPalette.LABEL);
+        input.setTextShadow(false);
+        input.setValue(name);
+        button(tr("gui.cancel"), left, bottom - 29, 72, this::onClose);
+        save = addRenderableWidget(new StudioActionButton(left + span - 72, bottom - 29, 72,
+                MusicLocalPlaylistPanel.label("save"), true, ignored -> save()));
+        input.setResponder(value -> {
+            name = value;
+            validateName();
+        });
+        validateName();
+    }
+
+    @Override protected void setInitialFocus() { setFocused(input); }
+
+    private int fieldY() { return top + 35; }
+
+    private void validateName() {
+        error = null;
+        try {
+            if (music.localPlaylists().nameTaken(LocalPlaylists.cleanName(name), editing)) {
+                error = MusicLocalPlaylistPanel.label("duplicate");
+            }
+        } catch (IllegalArgumentException e) {
+            if (!name.isEmpty()) error = MusicLocalPlaylistPanel.label("invalid_name");
+        }
+        save.active = !name.isBlank() && error == null;
+    }
+
+    private void save() {
+        if (!save.active) return;
+        var store = music.localPlaylists();
+        UUID id = editing;
+        if (id == null) id = store.create(name, tracks.get());
+        else if (!store.rename(id, name)) return;
+        UUID result = id;
+        dismiss(() -> {
+            minecraft.gui.setScreen(parent);
+            saved.accept(result);
+        });
+    }
+
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (event.isConfirmation() && getFocused() instanceof EditBox && save.active) {
+            save();
+            return true;
+        }
+        return super.handleKey(event);
+    }
+
+    @Override protected void extractPanel(GuiGraphicsExtractor g, int mx, int my, float delta) {
+        text(g, getTitle(), left, top + 18, span, StudioPalette.LABEL, StudioNanoVG.SECTION);
+        StudioSkin.draw(g, "input", left, fieldY(), span, StudioLayout.CONTROL_HEIGHT);
+        if (error != null) text(g, error, left, fieldY() + 34, span, StudioPalette.ERROR, StudioNanoVG.SMALL);
+    }
+}

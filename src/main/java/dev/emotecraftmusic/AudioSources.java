@@ -74,7 +74,11 @@ final class AudioSources {
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         String path = uri.getRawPath();
         String name = path.substring(path.lastIndexOf('/') + 1);
-        return new TrackSource(TrackSource.Kind.URL, uri.toASCIIString(),
+        String normalized = uri.toASCIIString();
+        if (normalized.length() > TrackSource.MAX_VALUE_LENGTH) {
+            throw new MusicText.Failure("emotecraft_music.error.invalid_link");
+        }
+        return new TrackSource(TrackSource.Kind.URL, normalized,
                 name.isBlank() ? host : URLDecoder.decode(name.replace("+", "%2B"), StandardCharsets.UTF_8));
     }
 
@@ -115,6 +119,7 @@ final class AudioSources {
                 }
                 case SOURCE -> customOnline(source, clip, progress);
                 case NETEASE_ONLINE -> prepareNetease(source, clip, progress).animation();
+                case CHAT_SPEECH -> throw new MusicText.Failure("emotecraft_music.chat_speech.temporary");
             };
         }
         return switch (source.kind()) {
@@ -124,7 +129,18 @@ final class AudioSources {
             case URL -> online(downloads, httpUri(source.value()), null, progress);
             case SOURCE -> customOnline(source, null, progress);
             case NETEASE_ONLINE -> prepareNetease(source, null, progress).animation();
+            case CHAT_SPEECH -> throw new MusicText.Failure("emotecraft_music.chat_speech.temporary");
         };
+    }
+
+    Animation synthesizeChat(String message, Consumer<Component> progress) throws IOException, InterruptedException {
+        Path wave = Files.createTempFile("emusic-speech-", ".wav");
+        try {
+            ChatSpeech.render(message, wave);
+            return prepareAudio(wave, null, progress).animation();
+        } finally {
+            Files.deleteIfExists(wave);
+        }
     }
 
     private static void stage(Consumer<Component> report, String stage, String fallback) {

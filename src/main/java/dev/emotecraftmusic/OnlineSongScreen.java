@@ -99,7 +99,7 @@ final class OnlineSongScreen extends StudioListPanel {
         if (metadata != null && !loading()) {
             if (!lyricsLoaded) requestLyrics();
             else if (!coverLoaded && coverSize > 0) {
-                load(() -> OnlineTrackDetails.cover(metadata), pixels -> {
+                load(() -> OnlineTrackDetails.coverPrepared(track, OnlineTrackDetails.presentation(metadata), music.sources()), pixels -> {
                     cover = pixels;
                     coverLoaded = true;
                 }, failure -> coverLoaded = true);
@@ -109,7 +109,7 @@ final class OnlineSongScreen extends StudioListPanel {
     }
 
     private void requestLyrics() {
-        load(() -> OnlineTrackDetails.loadLyrics(metadata, music.sources().netease()), result -> {
+        load(() -> OnlineTrackDetails.loadLyrics(track, metadata, music.sources()), result -> {
             lyrics = result;
             lyricsLoaded = true;
         }, failure -> lyricsLoaded = lyricsFailed = true);

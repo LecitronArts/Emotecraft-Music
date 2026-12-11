@@ -10,11 +10,12 @@ import net.minecraft.client.renderer.texture.DynamicTexture;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.renderpearl.api.textures.FilterMode;
 
-/** In-world card driven by the local Emotecraft audio instance. */
+/** Shared in-world panel for playback and SSTV transfers. */
 final class MusicHud {
     static final Identifier ID = Identifier.fromNamespaceAndPath("emotecraft_music", "now_playing");
     private static final Identifier COVER = Identifier.fromNamespaceAndPath("emotecraft_music", "playing_cover");
     private static final int MARGIN = 8, WIDTH = 312, HEIGHT = 116;
+    private static final int MAX_HEIGHT = HEIGHT + 2 * SstvHud.ROW_HEIGHT;
     private static final int ARTWORK_SIZE = 48, LYRIC_X = 121, LYRIC_WIDTH = 176;
     private static final int PROGRESS_Y = 97, PROGRESS_HEIGHT = 4;
     static final int ARTWORK_TOP = 12;
@@ -23,19 +24,28 @@ final class MusicHud {
     private static final long OPEN = 280_000_000L, CLOSE = 220_000_000L;
 
     private final MusicMod music;
+    private final SstvHud sstv = new SstvHud();
+    private final ChatSpeechCaption speech = new ChatSpeechCaption();
     private Card card;
     private StudioBackdrop.Region region;
-    private float visibility, visibilityFrom, visibilityTarget;
-    private long visibilityChanged;
+    private final StudioMotion.Value playbackReveal = new StudioMotion.Value(0);
 
     MusicHud(MusicMod music) { this.music = music; }
+
+    SstvHud sstv() { return sstv; }
 
     void register() {
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, ID, (graphics, delta) -> extract(graphics));
     }
 
+    void prepareSpeech(String message, long duration) {
+        releaseLyrics();
+        speech.prepare(message, duration);
+    }
+
     void prepare(Minecraft client, TrackSource source, long lyricStart, long leadIn, long duration) {
-        clear();
+        speech.clear();
+        releaseLyrics();
         var next = new Card(source, lyricStart, leadIn, duration);
         card = next;
         if (!source.isOnlineSong()) {
@@ -47,7 +57,7 @@ final class MusicHud {
         catch (java.io.IOException e) { next.lyrics = TimedLyrics.parse(""); return; }
         next.lyricsTask = Thread.startVirtualThread(() -> {
             try {
-                var lyrics = OnlineTrackDetails.lyrics(track, music.sources().netease());
+                var lyrics = OnlineTrackDetails.lyrics(source, track, music.sources());
                 client.execute(() -> {
                     if (card == next && !next.ended) {
                         next.lyrics = lyrics;
@@ -63,7 +73,7 @@ final class MusicHud {
                 if (presentation != track) client.execute(() -> {
                     if (card == next && !next.ended) updatePresentation(next, presentation);
                 });
-                var pixels = OnlineTrackDetails.coverPrepared(presentation);
+                var pixels = OnlineTrackDetails.coverPrepared(source, presentation, music.sources());
                 if (pixels == null) return;
                 client.execute(() -> {
                     if (card == next && !next.ended) installCover(client, next, pixels);
@@ -112,6 +122,11 @@ final class MusicHud {
     }
 
     void stop() {
+        speech.stop();
+        stopLyrics();
+    }
+
+    private void stopLyrics() {
         if (card == null || card.ended) return;
         card.ended = true;
         if (card.lyricsTask != null) card.lyricsTask.interrupt();
@@ -119,70 +134,109 @@ final class MusicHud {
     }
 
     void tick(Minecraft client) {
-        if (card == null) return;
+        sstv.tick(client);
         if (client.player == null) {
             clear();
             return;
         }
         if (music.playing(client) == null) stop();
-        // Retire the card even if a menu or F1 hides the rendering callback.
-        if (card.ended) {
-            animateVisibility(0);
-            if (visibility <= 0) clear();
+        // Retire finished playback even when the HUD callback is hidden.
+        if ((speech.ended() || (card != null && card.ended)) && playbackReveal.approach(0, OPEN, CLOSE) <= 0) {
+            speech.clear();
+            releaseLyrics();
         }
     }
 
     void clear() {
-        stop();
+        speech.clear();
+        releaseLyrics();
+        playbackReveal.snap(0);
+        region = null;
+    }
+
+    private void releaseLyrics() {
+        stopLyrics();
         if (card != null && card.cover) Minecraft.getInstance().getTextureManager().release(COVER);
         card = null;
-        region = null;
-        visibility = visibilityFrom = visibilityTarget = 0;
     }
 
     private void extract(GuiGraphicsExtractor g) {
         region = null;
         if (!MusicControls.hudVisible()) return;
         var client = Minecraft.getInstance();
-        if (card == null || client.player == null || client.gui.screen() instanceof StudioWindow) return;
-        long position = card.ended ? -1 : music.hudPosition(client);
-        // Keep the last rendered lyric position as the pause screen opens.
-        if (position >= 0 && !client.isPaused()) card.position = position;
-        animateVisibility(position >= 0 ? 1 : 0);
-        if (visibility <= 0) return;
+        if (client.player == null || client.gui.screen() instanceof StudioWindow) return;
 
-        // Keep the card compact even when the player selects a high Minecraft GUI scale.
+        boolean speaking = speech.present();
+        long position = speaking ? (speech.ended() ? -1 : music.hudSpeechPosition(client))
+                : (card == null || card.ended ? -1 : music.hudPosition(client));
+        // Keep the last rendered playback position as the pause screen opens.
+        if (position >= 0 && !client.isPaused()) {
+            if (speaking) speech.position(position);
+            else card.position = position;
+        }
+        float playback = playbackReveal.approach(position >= 0 ? 1 : 0, OPEN, CLOSE);
+        int fullPlaybackHeight = speaking ? ChatSpeechCaption.HEIGHT : card == null ? 0 : HEIGHT;
+        float playbackHeight = fullPlaybackHeight * playback;
+        var transfer = sstv.frame();
+        float height = playbackHeight + transfer.height();
+        if (height < 1) return;
+        float visibility = Math.max(fullPlaybackHeight == 0 ? 0 : playback, transfer.reveal());
+
+        // Reserve room for both transfers without changing the text scale as rows animate.
         float maxWidth = Math.min(g.guiWidth() - 2f * MARGIN, g.guiWidth() / 3f);
-        float maxHeight = Math.min(g.guiHeight() - 2f * MARGIN, g.guiHeight() * .35f);
-        float fit = Math.min(DEFAULT_SCALE, Math.min(maxWidth / WIDTH, maxHeight / HEIGHT));
+        float maxHeight = (g.guiHeight() - 2f * MARGIN) * .75f;
+        float fit = Math.min(DEFAULT_SCALE, Math.min(maxWidth / WIDTH, maxHeight / MAX_HEIGHT));
         if (fit <= 0) return;
-        float scale = fit * revealScale(visibility);
-        // Snap the card origin in framebuffer space. At rest each glyph atlas texel maps to one pixel.
+        float scale = fit * (.96f + .04f * visibility);
         var window = client.getWindow();
         int guiScale = window.getGuiScale();
         float left = Math.round((window.getWidth() - WIDTH * scale * guiScale) / 2f) / (float) guiScale;
-        region = new StudioBackdrop.Region(left, MARGIN, WIDTH * scale, HEIGHT * scale,
-                visibility, 19 * scale, true, WIDTH * fit, HEIGHT * fit);
-        float previousAlpha = StudioSkin.opacity(visibility);
+        float radius = Math.min(19, height / 2);
+        // Resize the blur targets only when the set of sections changes, never during a reveal.
+        int cropHeight = (playbackHeight > 0 ? fullPlaybackHeight : 0) + transfer.fullHeight();
+        region = new StudioBackdrop.Region(left, MARGIN, WIDTH * scale, height * scale,
+                visibility, radius * scale, true, WIDTH * fit, cropHeight * fit);
         g.pose().pushMatrix().translate(left, MARGIN).scale(scale);
         try {
             var font = StudioNanoVG.get();
             font.beginHud(fit);
             try {
-                if (!drawCover(g, card.source, 12, ARTWORK_TOP, ARTWORK_SIZE)) {
-                    StudioSkin.draw(g, "artwork", 12, ARTWORK_TOP, ARTWORK_SIZE, ARTWORK_SIZE, .65f);
+                if (playbackHeight >= 1) {
+                    if (speaking) speech.draw(g, font, fit, WIDTH, playback, playbackHeight);
+                    else drawMusicSection(g, client, font, playback, playbackHeight);
+                    if (transfer.height() >= 1) divider(g, playbackHeight, Math.min(playback, transfer.reveal()));
                 }
-                StudioSkin.draw(g, "hud_note", 91, 12, 18, 18, .92f);
-                font.draw(g, font.fit(card.title, 97, 14), 12, 80, 0xfff7f9ff, 14);
-                String subtitle = card.artist.isBlank() ? sourceName(card.source) : card.artist;
-                font.draw(g, font.fit(subtitle, 97, 10), 12, 97, 0xe0dce5f7, 10);
-                drawLyrics(g, font, card);
-                drawProgress(g, font, card, client.isPaused() || music.hudPaused());
+                sstv.draw(g, client, font, transfer, playbackHeight, WIDTH);
             } finally {
                 font.end();
             }
         } finally {
             g.pose().popMatrix();
+        }
+    }
+
+    static void divider(GuiGraphicsExtractor g, float top, float opacity) {
+        // Inset the separator to the same grid as the artwork and transfer previews.
+        int y = Math.round(top);
+        g.fill(12, y, WIDTH - 12, y + 1, (Math.round(30 * opacity) << 24) | 0xdce5f7);
+    }
+
+    private void drawMusicSection(GuiGraphicsExtractor g, Minecraft client, StudioNanoVG font,
+                                  float reveal, float height) {
+        float previousAlpha = StudioSkin.opacity(reveal);
+        g.enableScissor(0, 0, WIDTH, (int) Math.ceil(height));
+        try {
+            if (!drawCover(g, card.source, 12, ARTWORK_TOP, ARTWORK_SIZE)) {
+                StudioSkin.draw(g, "artwork", 12, ARTWORK_TOP, ARTWORK_SIZE, ARTWORK_SIZE, .65f);
+            }
+            StudioSkin.draw(g, "hud_note", 91, 12, 18, 18, .92f);
+            font.draw(g, font.fit(card.title, 97, 14), 12, 80, 0xfff7f9ff, 14);
+            String subtitle = card.artist.isBlank() ? sourceName(card.source) : card.artist;
+            font.draw(g, font.fit(subtitle, 97, 10), 12, 97, 0xe0dce5f7, 10);
+            drawLyrics(g, font, card);
+            drawProgress(g, font, card, client.isPaused() || music.hudPaused());
+        } finally {
+            g.disableScissor();
             StudioSkin.opacity(previousAlpha);
         }
     }
@@ -287,23 +341,6 @@ final class MusicHud {
     private static float smooth(float start, float end, float value) {
         float t = Math.clamp((value - start) / (end - start), 0, 1);
         return t * t * (3 - 2 * t);
-    }
-
-    private static float revealScale(float alpha) { return .76f + .24f * alpha; }
-
-    private void animateVisibility(float target) {
-        if (StudioMotion.reduced()) {
-            visibility = visibilityFrom = visibilityTarget = target;
-            return;
-        }
-        if (target != visibilityTarget) {
-            visibilityFrom = visibility;
-            visibilityTarget = target;
-            visibilityChanged = System.nanoTime();
-        }
-        float t = StudioMotion.elapsed(visibilityChanged, target > 0 ? OPEN : CLOSE);
-        float progress = target > 0 ? StudioMotion.ease(t) : t * t * (3 - 2 * t);
-        visibility = t >= 1 ? target : Math.fma(visibilityTarget - visibilityFrom, progress, visibilityFrom);
     }
 
     void renderBackdrop(GameRenderer renderer) {

@@ -38,23 +38,28 @@ final class StudioMotion {
 
     static final class Value {
         private float from, target;
-        private long started;
+        private long started, duration;
 
         Value(float initial) { from = target = initial; }
 
         void snap(float value) { from = target = value; }
 
         float approach(float next, long duration) {
-            if (reduced()) return from = target = next;
-            if (target != next) {
-                from = position(duration);
-                target = next;
-                started = System.nanoTime();
-            }
-            return position(duration);
+            return approach(next, duration, duration);
         }
 
-        private float position(long duration) {
+        float approach(float next, long grow, long shrink) {
+            if (reduced()) return from = target = next;
+            if (target != next) {
+                from = position();
+                target = next;
+                duration = next > from ? grow : shrink;
+                started = System.nanoTime();
+            }
+            return position();
+        }
+
+        private float position() {
             if (from == target) return target;
             float t = elapsed(started, duration);
             if (t >= 1) return from = target;

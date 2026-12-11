@@ -64,10 +64,14 @@ final class CustomMusicPlaylistSmoke {
 
     static void run(Path root) throws Exception {
         Files.createDirectory(root);
-        var registry = new CustomMusicSources(root.resolve("registry"));
+        try (var registry = new CustomMusicSources(root.resolve("registry"))) {
+            verifyImports(root, registry);
+        }
+    }
+
+    private static void verifyImports(Path root, CustomMusicSources registry) throws Exception {
         String expected = String.join(",", WY, TX, KG_Z, KG_A, LEGACY_EXPECTED);
-        // Advertise local on purpose: local rows must be excluded even if the script claims support.
-        String first = install(registry, root, "first", expected, "'wy', 'tx', 'kg', 'mg', 'local'");
+        String first = install(registry, root, "first", expected, "'wy', 'tx', 'kg', 'mg'");
         String second = install(registry, root, "second", expected, "'tx'");
         registry.setActive(first);
 
@@ -122,6 +126,9 @@ final class CustomMusicPlaylistSmoke {
     private static String install(CustomMusicSources registry, Path root, String tag, String expected, String platforms)
             throws Exception {
         String script = """
+                /**
+                 * @name Playlist fixture
+                 */
                 const expected = [%s];
                 const matches = (a, b) => {
                     if (a === b) return true;
@@ -129,8 +136,8 @@ final class CustomMusicPlaylistSmoke {
                     const keys = Object.keys(b);
                     return Object.keys(a).length === keys.length && keys.every(k => Object.hasOwn(a, k) && matches(a[k], b[k]));
                 };
-                lx.on(lx.EVENT_NAMES.search, () => { throw new Error('playlist import must not search'); });
-                lx.on(lx.EVENT_NAMES.request, ({source, action, info}) => {
+                lx.on('search', () => { throw new Error('playlist import must not search'); });
+                lx.on(lx.EVENT_NAMES.request, async ({source, action, info}) => {
                     if (action !== 'musicUrl' || info.type !== '320k') throw new Error('unexpected resolver action');
                     const music = info.musicInfo;
                     if (music.songmid !== music.meta.songId || !matches(music._types, music.meta._qualitys ?? {})

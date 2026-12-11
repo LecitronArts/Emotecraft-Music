@@ -93,8 +93,13 @@ final class MusicTracks {
         try (InputStream input = Files.newInputStream(path)) {
             var sound = readSound(input);
             if (sound.playable() > maxSeconds * 48_000) throw new MusicText.Failure("emotecraft_music.error.track_duration", maxSeconds);
-            return checkedAnimation("external_audio", sound);
+            return externalReplay(sound);
         }
+    }
+
+    static Animation externalReplay(OpusSound sound) throws IOException {
+        // An independent emote UUID keeps repeated sends distinct on the wire.
+        return checkedAnimation("external_audio", sound);
     }
 
     private static Animation checkedAnimation(String id, OpusSound sound) throws IOException {

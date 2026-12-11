@@ -15,6 +15,7 @@ final class MusicText {
     static Component title(TrackSource source) {
         return switch (source.kind()) {
             case DEMO -> tr("emotecraft_music.track.demo");
+            case CHAT_SPEECH -> tr("emotecraft_music.chat_speech.title");
             default -> Component.literal(source.title());
         };
     }

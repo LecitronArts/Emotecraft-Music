@@ -33,7 +33,7 @@ final class MusicPresetSmoke {
             check(store.entries().isEmpty(), "persistent delete");
             var music = new MusicTracks(dir).demo();
             var action = UniversalAnimLoader.loadAnimations(JsonParser.parseString("""
-                    {"animations":{"pose":{"animation_length":1.0,"loop":true,"bones":{"head":{"rotation":{"0.0":[0,0,0],"0.5":[10,0,0],"1.0":[0,0,0]}}}}}}
+                    {"animations":{"pose":{"animation_length":1.0,"loop":true,"bones":{"head":{"rotation":{"0.0":[35,0,0],"0.5":[10,0,0],"1.0":[0,0,0]}}}}}}
                     """).getAsJsonObject()).get("pose");
             var original = sound(music);
             for (int offset : new int[]{-3, 0, 5, 40}) {
@@ -44,6 +44,12 @@ final class MusicPresetSmoke {
                 check(result.uuid().equals(combined.uuid()), "wire UUID");
                 check(result.boneAnimations().get("head").rotationKeyFrames().getLastXAxisKeyframeTime()
                         == action.boneAnimations().get("head").rotationKeyFrames().getLastXAxisKeyframeTime() + Math.max(offset, 0), "wire action offset");
+                if (offset > 0) {
+                    var frames = result.boneAnimations().get("head").rotationKeyFrames().xKeyframes();
+                    var hold = com.zigythebird.playeranimcore.animation.keyframe.Keyframe.getKeyframeAtTime(frames, offset / 2f);
+                    check(hold.startValue().equals(java.util.List.of(org.redlance.mocha.parser.ast.FloatExpression.ZERO))
+                            && hold.startValue().equals(hold.endValue()), "wire lead-in holds neutral rotation");
+                }
                 int delaySamples = Math.max(-offset, 0) * 2400;
                 var audio = sound(result);
                 check(audio.playable() == original.playable() + delaySamples, "wire audio offset");

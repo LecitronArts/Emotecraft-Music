@@ -100,9 +100,11 @@ final class MusicQueuePanel {
     }
 
     void extractToolbar(GuiGraphicsExtractor g) {
-        var status = failure != null ? failure : label("count", "Tracks in list: %s", entries.size());
-        text(g, status, left + 4, list.getY() - 6, list.getWidth() - 8,
-                failure != null ? StudioPalette.ERROR : StudioPalette.SECONDARY, StudioNanoVG.SMALL);
+        var warning = music.queueStorageWarning();
+        var status = warning != null ? warning : failure;
+        text(g, status != null ? status : label("count", "Tracks in list: %s", entries.size()),
+                left + 4, list.getY() - 6, list.getWidth() - 8,
+                status != null ? StudioPalette.ERROR : StudioPalette.SECONDARY, StudioNanoVG.SMALL);
     }
 
     private PlaybackMode shownMode;

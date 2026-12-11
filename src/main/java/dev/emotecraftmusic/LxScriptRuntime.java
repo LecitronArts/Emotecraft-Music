@@ -11,6 +11,7 @@ import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
@@ -22,7 +23,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -35,7 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 
-/** Starts a bounded, fresh Node/V8 worker. Network operations remain mediated by Java. */
+/** Owns persistent Node/V8 contexts with bounded, host-mediated operations. */
 final class LxScriptRuntime {
     record Action(String event, JsonObject data) {}
     private static final int MAX_RESPONSE_BYTES = 512 * 1024;
@@ -49,7 +53,7 @@ final class LxScriptRuntime {
     private static final long OP_NANOS = TimeUnit.SECONDS.toNanos(12);
     private static final long WORKER_EXIT_MILLIS = 1000;
     private static final long REQUEST_NANOS = TimeUnit.SECONDS.toNanos(5);
-    private static final Set<String> METHODS = Set.of("GET", "HEAD", "POST");
+    private static final Set<String> METHODS = Set.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
     private static final Set<String> FORBIDDEN_HEADERS = Set.of("host", "connection", "content-length", "expect",
             "upgrade", "transfer-encoding", "accept-encoding", "cookie2", "te", "trailer");
     private static final ThreadPoolExecutor DNS = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
@@ -68,122 +72,187 @@ final class LxScriptRuntime {
         JsonObject request(String url, JsonElement options, long deadline) throws IOException, InterruptedException;
     }
 
-    static JsonElement execute(RuntimeSetup runtime, String script, JsonObject metadata, Action action) throws IOException, InterruptedException {
-        return execute(runtime, script, metadata, action, LxScriptRuntime::request);
-    }
-
     static JsonElement execute(RuntimeSetup runtime, String script, JsonObject metadata, Action action,
                                RequestHandler handler) throws IOException, InterruptedException {
-        if (Thread.interrupted()) throw new InterruptedException();
-        if (!RUN_SLOTS.tryAcquire()) throw new IOException("Too many custom source scripts are running.");
-        try { return executeWithSlot(runtime, script, metadata, action, handler); }
-        finally { RUN_SLOTS.release(); }
+        try (var session = open(runtime, script, metadata, handler, ignored -> {})) {
+            return action == null ? session.initialization : session.invoke(action);
+        }
     }
 
-    private static JsonElement executeWithSlot(RuntimeSetup runtime, String script, JsonObject metadata, Action action,
-                                               RequestHandler handler)
+    record UpdateAlert(String log, String url) {}
+
+    static Session open(RuntimeSetup runtime, String script, JsonObject metadata, Consumer<UpdateAlert> alerts)
             throws IOException, InterruptedException {
-        var path = Files.createTempFile("emusic-lx-", ".cjs");
+        return open(runtime, script, metadata, LxScriptRuntime::request, alerts);
+    }
+
+    static Session open(RuntimeSetup runtime, String script, JsonObject metadata, RequestHandler handler,
+                        Consumer<UpdateAlert> alerts) throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        var start = new JsonObject();
+        start.addProperty("script", script);
+        start.add("metadata", metadata);
+        var session = new Session(runtime, handler, alerts);
         try {
-            try (var resource = LxScriptRuntime.class.getResourceAsStream("/emotecraftmusic/lx-worker.cjs")) {
-                if (resource == null) throw new ScriptException(Kind.RUNTIME, 0);
-                Files.copy(resource, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            session.initialization = session.exchange(start);
+            return session;
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            session.close();
+            throw e;
+        }
+    }
+
+    static final class Session implements AutoCloseable {
+        private final Process process;
+        private final BufferedInputStream reader;
+        private final BufferedWriter writer;
+        private final RequestHandler handler;
+        private final Consumer<UpdateAlert> alerts;
+        private int lastRequestId;
+        private JsonElement initialization;
+
+        private Session(RuntimeSetup runtime, RequestHandler handler, Consumer<UpdateAlert> alerts) throws IOException {
+            this.handler = handler;
+            this.alerts = alerts;
+            Path path = Files.createTempFile("emusic-lx-", ".cjs");
+            Process child = null;
+            try {
+                try (var resource = LxScriptRuntime.class.getResourceAsStream("/emotecraftmusic/lx-worker.cjs")) {
+                    if (resource == null) throw new ScriptException(Kind.RUNTIME, 0);
+                    Files.copy(resource, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                String executable = runtime.executable(RuntimeSetup.Tool.NODE);
+                var builder = new ProcessBuilder(executable, "--permission", "--allow-fs-read=" + path,
+                        "--max-old-space-size=64", path.toString()).redirectError(ProcessBuilder.Redirect.DISCARD);
+                builder.environment().keySet().removeIf(key -> !key.equalsIgnoreCase("SystemRoot"));
+                child = builder.start();
+                process = child;
+                reader = new BufferedInputStream(process.getInputStream());
+                writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+                // Keep the worker source until Node has opened it. The completion callback also covers forced termination.
+                child.onExit().thenRun(() -> deleteWorker(path));
+            } catch (IOException | RuntimeException e) {
+                if (child != null) child.destroyForcibly();
+                deleteWorker(path);
+                throw new ScriptException(Kind.RUNTIME, 0);
             }
-            String executable;
-            try { executable = runtime.executable(RuntimeSetup.Tool.NODE); }
-            catch (IOException e) { throw new ScriptException(Kind.RUNTIME, 0); }
-            var builder = new ProcessBuilder(executable, "--permission", "--allow-fs-read=" + path,
-                    "--max-old-space-size=64", path.toString()).redirectError(ProcessBuilder.Redirect.DISCARD);
-            // Do not pass JVM/game credentials, PATH-based execution helpers or NODE_OPTIONS to scripts.
-            builder.environment().keySet().removeIf(key -> !key.equalsIgnoreCase("SystemRoot"));
-            Process process;
-            try { process = builder.start(); }
-            catch (IOException e) { throw new ScriptException(Kind.RUNTIME, 0); }
-            var budget = new Budget();
+            this.path = path;
+        }
+
+        private final Path path;
+        JsonElement initialization() { return initialization; }
+        boolean isAlive() { return process.isAlive(); }
+
+        synchronized JsonElement invoke(Action action) throws IOException, InterruptedException {
+            var command = new JsonObject();
+            command.addProperty("event", action.event());
+            command.add("data", action.data());
+            return exchange(command);
+        }
+
+        private JsonElement exchange(JsonObject command) throws IOException, InterruptedException {
+            if (Thread.interrupted()) throw new InterruptedException();
+            RUN_SLOTS.acquire();
+            long deadline = System.nanoTime() + OP_NANOS;
             var caller = Thread.currentThread();
             var timeout = WATCHDOG.scheduleWithFixedDelay(() -> {
-                if (caller.isInterrupted() || System.nanoTime() >= budget.deadline) process.destroyForcibly();
+                if (caller.isInterrupted() || System.nanoTime() >= deadline) process.destroyForcibly();
             }, 50, 50, TimeUnit.MILLISECONDS);
-            FutureTask<Void> pending = null;
-            try (var reader = new BufferedInputStream(process.getInputStream());
-                 var writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8))) {
-                var start = new JsonObject();
-                start.addProperty("script", script);
-                start.add("metadata", metadata);
-                if (action != null) {
-                    start.addProperty("event", action.event());
-                    start.add("data", action.data());
-                }
-                send(writer, start);
+            var pending = new java.util.HashMap<Integer, FutureTask<Void>>();
+            try {
+                synchronized (writer) { send(writer, command); }
                 int requests = 0;
-                try {
-                    while (true) {
-                        var message = read(reader);
-                        String kind = CustomMusicSources.string(message.get("kind"));
-                        if ("result".equals(kind) && message.has("value")) return message.get("value");
-                        if ("error".equals(kind)) {
-                            try {
-                                throw new ScriptException(Kind.valueOf(message.get("code").getAsString()),
-                                        Math.clamp(message.get("line").getAsInt(), 0, 262_144));
-                            } catch (IllegalArgumentException | NullPointerException e) { throw new ScriptException(Kind.EXECUTION, 0); }
-                        }
-                        if ("cancel".equals(kind) && pending != null && hasRequestId(message, requests)) {
-                            pending.cancel(true);
-                            pending = null;
-                            continue;
-                        }
-                        if (!"request".equals(kind) || action == null || ++requests > MAX_REQUESTS
-                                || !hasRequestId(message, requests)) throw new ScriptException(Kind.LIMIT, 0);
-                        if (pending != null) pending.cancel(true);
-                        // Keep reading stdout while a request is in flight so the guest can cancel it or finish.
-                        int id = requests;
-                        pending = new FutureTask<>(() -> {
-                            try {
-                                JsonObject response;
-                                try {
-                                    String url = CustomMusicSources.string(message.get("url"));
-                                    if (url == null || url.length() > 2048) throw new IOException("Invalid custom source URL.");
-                                    response = handler.request(url, message.get("options"), budget.deadline);
-                                } catch (IOException e) {
-                                    response = new JsonObject();
-                                    response.addProperty("error", java.util.Objects.toString(e.getMessage(), "Custom source HTTP request failed."));
-                                }
-                                var reply = new JsonObject();
-                                reply.addProperty("id", id);
-                                reply.add("response", response);
-                                synchronized (writer) {
-                                    if (!Thread.currentThread().isInterrupted()) send(writer, reply);
-                                }
-                            } catch (InterruptedException e) {
-                                Thread.currentThread().interrupt();
-                            } catch (IOException | RuntimeException e) {
-                                if (!Thread.currentThread().isInterrupted()) process.destroyForcibly();
-                            }
-                            return null;
-                        });
-                        Thread.startVirtualThread(pending);
+                while (true) {
+                    var message = read(reader);
+                    String kind = CustomMusicSources.string(message.get("kind"));
+                    if ("result".equals(kind) && message.has("value")) return message.get("value");
+                    if ("error".equals(kind)) {
+                        var error = scriptError(message);
+                        if (error.kind() == Kind.LIMIT || error.kind() == Kind.RUNTIME) close();
+                        throw error;
                     }
-                } finally {
-                    if (pending != null) pending.cancel(true);
-                    // Unblock a concurrent pipe write before closing the buffered writer.
-                    if (process.isAlive()) process.destroyForcibly();
+                    if ("alert".equals(kind)) {
+                        String log = CustomMusicSources.string(message.get("log"));
+                        if (log != null && !log.isEmpty() && log.length() <= 1024) {
+                            alerts.accept(new UpdateAlert(log, updateUrl(CustomMusicSources.string(message.get("updateUrl")))));
+                        }
+                        continue;
+                    }
+                    if ("cancel".equals(kind)) {
+                        var id = message.get("id");
+                        var task = id != null && id.isJsonPrimitive() && id.getAsJsonPrimitive().isNumber()
+                                ? pending.remove(id.getAsInt()) : null;
+                        if (task != null) task.cancel(true);
+                        continue;
+                    }
+                    if (!"request".equals(kind) || ++requests > MAX_REQUESTS || !hasRequestId(message, lastRequestId + 1)) {
+                        close();
+                        throw new ScriptException(Kind.LIMIT, 0);
+                    }
+                    int id = ++lastRequestId;
+                    var task = new FutureTask<Void>(() -> { respond(message, id, deadline); return null; });
+                    pending.put(id, task);
+                    Thread.startVirtualThread(task);
                 }
             } catch (ScriptException e) { throw e; }
             catch (IOException e) {
+                close();
                 if (Thread.interrupted()) throw new InterruptedException();
-                throw new ScriptException(System.nanoTime() >= budget.deadline ? Kind.LIMIT : Kind.RUNTIME, 0);
+                throw new ScriptException(System.nanoTime() >= deadline ? Kind.LIMIT : Kind.RUNTIME, 0);
             } finally {
+                pending.values().forEach(task -> task.cancel(true));
                 timeout.cancel(false);
-                // On Windows, onExit() completes via a common-pool continuation, even if
-                // the child is already gone. Minecraft can leave that continuation queued.
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                    if (!process.waitFor(WORKER_EXIT_MILLIS, TimeUnit.MILLISECONDS)) {
-                        throw new ScriptException(Kind.LIMIT, 0);
-                    }
-                }
+                RUN_SLOTS.release();
             }
-        } finally { Files.deleteIfExists(path); }
+        }
+
+        private void respond(JsonObject message, int id, long deadline) {
+            try {
+                JsonObject response;
+                try {
+                    String url = CustomMusicSources.string(message.get("url"));
+                    if (url == null || url.length() > 2048) throw new IOException("Invalid custom source URL.");
+                    response = handler.request(url, message.get("options"), deadline);
+                } catch (IOException e) {
+                    response = new JsonObject();
+                    response.addProperty("error", java.util.Objects.toString(e.getMessage(), "Custom source HTTP request failed."));
+                }
+                var reply = new JsonObject();
+                reply.addProperty("id", id);
+                reply.add("response", response);
+                synchronized (writer) {
+                    if (!Thread.currentThread().isInterrupted()) send(writer, reply);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (IOException | RuntimeException e) {
+                if (!Thread.currentThread().isInterrupted()) process.destroyForcibly();
+            }
+        }
+
+        @Override public void close() {
+            process.destroyForcibly();
+            try {
+                if (!process.isAlive() || process.waitFor(WORKER_EXIT_MILLIS, TimeUnit.MILLISECONDS)) deleteWorker(path);
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+    }
+
+    private static void deleteWorker(Path path) {
+        try { Files.deleteIfExists(path); } catch (IOException ignored) { }
+    }
+
+    private static ScriptException scriptError(JsonObject message) {
+        try {
+            return new ScriptException(Kind.valueOf(message.get("code").getAsString()),
+                    Math.clamp(message.get("line").getAsInt(), 0, 262_144));
+        } catch (IllegalArgumentException | NullPointerException e) { return new ScriptException(Kind.EXECUTION, 0); }
+    }
+
+    private static String updateUrl(String value) {
+        if (value == null || value.length() > 1024) return null;
+        try { httpUri(value); return value; }
+        catch (IOException ignored) { return null; }
     }
 
     private static JsonObject read(BufferedInputStream reader) throws IOException {
@@ -221,7 +290,7 @@ final class LxScriptRuntime {
         method = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
         if (!METHODS.contains(method)) throw new IOException("Unsupported custom source HTTP method.");
         var headers = opts.has("headers") ? CustomMusicSources.object(opts.get("headers")) : new JsonObject();
-        if (headers.size() > 24 || opts.has("formData")) throw new IOException("Unsupported custom source HTTP options.");
+        if (headers.size() > 24) throw new IOException("Unsupported custom source HTTP options.");
         try {
             var builder = HttpRequest.newBuilder(uri).timeout(Duration.ofNanos(remaining(deadline)));
             boolean hasContentType = false;
@@ -234,30 +303,12 @@ final class LxScriptRuntime {
                 builder.header(key, value);
                 hasContentType |= lower.equals("content-type");
             }
-            String body = null;
-            String contentType = "application/json";
-            if (opts.has("body") && !opts.get("body").isJsonNull()) {
-                body = CustomMusicSources.string(opts.get("body"));
-                if (body == null) body = opts.get("body").toString();
-            } else if (opts.has("form")) {
-                var form = CustomMusicSources.object(opts.get("form"));
-                var encoded = new StringBuilder();
-                for (var pair : form.entrySet()) {
-                    if (!pair.getValue().isJsonPrimitive()) throw new IOException("Invalid custom source HTTP form.");
-                    if (!encoded.isEmpty()) encoded.append('&');
-                    encoded.append(URLEncoder.encode(pair.getKey(), StandardCharsets.UTF_8)).append('=')
-                            .append(URLEncoder.encode(pair.getValue().getAsString(), StandardCharsets.UTF_8));
-                    if (encoded.length() > MAX_BODY_CHARS) throw new IOException("Custom source HTTP body is too large.");
-                }
-                body = encoded.toString();
-                contentType = "application/x-www-form-urlencoded";
-            }
-            if (body != null) {
-                if (!method.equals("POST") || body.length() > MAX_BODY_CHARS) throw new IOException("Invalid custom source HTTP body.");
-                if (!hasContentType) builder.header("Content-Type", contentType);
+            var body = requestBody(opts);
+            if (body != null && (!hasContentType || body.contentType().startsWith("multipart/form-data"))) {
+                builder.setHeader("Content-Type", body.contentType());
             }
             var request = builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofString(body)).build();
+                    : HttpRequest.BodyPublishers.ofByteArray(body.bytes())).build();
             var pending = HTTP.sendAsync(request, reply -> HttpResponse.BodySubscribers.limiting(
                     HttpResponse.BodySubscribers.ofByteArray(), MAX_RESPONSE_BYTES));
             HttpResponse<byte[]> reply;
@@ -269,14 +320,84 @@ final class LxScriptRuntime {
             result.addProperty("statusCode", reply.statusCode());
             result.addProperty("statusMessage", "");
             result.addProperty("bytes", reply.body().length);
+            result.addProperty("raw", Base64.getEncoder().encodeToString(reply.body()));
             var replyHeaders = new JsonObject();
             reply.headers().map().forEach((key, values) -> replyHeaders.addProperty(key, String.join(", ", values)));
             result.add("headers", replyHeaders);
             // Avoid recursive parsing of arbitrary network input. Non-JSON stays text.
             try { result.add("body", CustomMusicSources.parse(raw)); }
             catch (IOException e) { result.addProperty("body", raw); }
+            if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES - 256) {
+                throw new IOException("Custom source HTTP response exceeds its encoded size limit.");
+            }
             return result;
         } catch (IllegalArgumentException e) { throw new IOException("Invalid custom source HTTP options."); }
+    }
+
+    record RequestBody(byte[] bytes, String contentType) {}
+
+    static RequestBody requestBody(JsonObject opts) throws IOException {
+        if (opts.has("binaryBody")) {
+            return new RequestBody(bodyBytes(CustomMusicSources.string(opts.get("binaryBody"))), "application/octet-stream");
+        }
+        if (opts.has("body") && !opts.get("body").isJsonNull()) {
+            String text = CustomMusicSources.string(opts.get("body"));
+            return new RequestBody(boundedBody(text == null ? opts.get("body").toString() : text), "application/json");
+        }
+        if (opts.has("form") && !opts.get("form").isJsonNull()) {
+            var encoded = new StringBuilder();
+            for (var pair : CustomMusicSources.object(opts.get("form")).entrySet()) {
+                if (!pair.getValue().isJsonPrimitive()) throw new IOException("Invalid custom source HTTP form.");
+                if (!encoded.isEmpty()) encoded.append('&');
+                encoded.append(URLEncoder.encode(pair.getKey(), StandardCharsets.UTF_8)).append('=')
+                        .append(URLEncoder.encode(pair.getValue().getAsString(), StandardCharsets.UTF_8));
+                if (encoded.length() > MAX_BODY_CHARS) throw new IOException("Custom source HTTP body is too large.");
+            }
+            return new RequestBody(boundedBody(encoded.toString()), "application/x-www-form-urlencoded");
+        }
+        if (!opts.has("formData") || opts.get("formData").isJsonNull()) return null;
+        String boundary = "lx-" + UUID.randomUUID();
+        var body = new ByteArrayOutputStream();
+        for (var part : CustomMusicSources.object(opts.get("formData")).entrySet()) {
+            String heading = "--" + boundary + "\r\nContent-Disposition: form-data; name=" + multipartName(part.getKey());
+            byte[] content;
+            if (part.getValue() instanceof JsonObject file) {
+                String filename = CustomMusicSources.string(file.get("filename"));
+                String type = CustomMusicSources.string(file.get("contentType"));
+                if (type == null) type = "application/octet-stream";
+                if (!type.matches("[!-~]{1,128}")) throw new IOException("Invalid LX multipart content type.");
+                heading += "; filename=" + multipartName(filename == null ? "blob" : filename) + "\r\nContent-Type: " + type;
+                content = bodyBytes(CustomMusicSources.string(file.get("binary")));
+            } else if (part.getValue().isJsonPrimitive()) content = boundedBody(part.getValue().getAsString());
+            else throw new IOException("Invalid LX multipart field.");
+            body.writeBytes(boundedBody(heading + "\r\n\r\n"));
+            body.writeBytes(content);
+            body.writeBytes(new byte[]{13, 10});
+            if (body.size() > MAX_BODY_CHARS) throw new IOException("Custom source HTTP body is too large.");
+        }
+        body.writeBytes(boundedBody("--" + boundary + "--\r\n"));
+        if (body.size() > MAX_BODY_CHARS) throw new IOException("Custom source HTTP body is too large.");
+        return new RequestBody(body.toByteArray(), "multipart/form-data; boundary=" + boundary);
+    }
+
+    private static String multipartName(String name) throws IOException {
+        if (name.length() > 200 || name.chars().anyMatch(c -> c < 32 || c == 127)) throw new IOException("Invalid LX multipart name.");
+        return "\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static byte[] bodyBytes(String encoded) throws IOException {
+        if (encoded == null || encoded.length() > 4 * ((MAX_BODY_CHARS + 2) / 3)) throw new IOException("Invalid LX request bytes.");
+        try {
+            byte[] bytes = Base64.getDecoder().decode(encoded);
+            if (bytes.length <= MAX_BODY_CHARS) return bytes;
+        } catch (IllegalArgumentException ignored) { }
+        throw new IOException("Invalid LX request bytes.");
+    }
+
+    private static byte[] boundedBody(String value) throws IOException {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BODY_CHARS) throw new IOException("Custom source HTTP body is too large.");
+        return bytes;
     }
 
     static URI mediaUri(String value) throws IOException, InterruptedException {
@@ -331,7 +452,4 @@ final class LxScriptRuntime {
         return left;
     }
 
-    private static final class Budget {
-        final long deadline = System.nanoTime() + OP_NANOS;
-    }
 }

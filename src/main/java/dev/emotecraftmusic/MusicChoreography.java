@@ -16,6 +16,8 @@ import io.github.kosmx.emotes.common.opus.OpusSound;
 import io.github.kosmx.emotes.main.EmoteHolder;
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.chat.Component;
+import org.redlance.mocha.parser.ast.Expression;
+import org.redlance.mocha.parser.ast.FloatExpression;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -34,6 +36,9 @@ final class MusicChoreography {
     private static final int SAMPLES_PER_TICK = 2_400;
     private static final byte[] SILENCE_20_MS = {(byte) 0xf8, (byte) 0xff, (byte) 0xfe};
     private static final byte[] SILENCE_10_MS = {(byte) 0xf0, (byte) 0xff, (byte) 0xfe};
+
+    private static final List<Expression> ZERO = List.of(FloatExpression.ZERO);
+    private static final List<Expression> ONE = List.of(FloatExpression.ONE);
 
     private MusicChoreography() {}
 
@@ -105,23 +110,21 @@ final class MusicChoreography {
     private static HashMap<String, BoneAnimation> delayBones(Animation animation, int ticks) {
         var shifted = new HashMap<String, BoneAnimation>();
         animation.boneAnimations().forEach((name, bone) -> shifted.put(name, new BoneAnimation(
-                delayStack(bone.rotationKeyFrames(), ticks), delayStack(bone.positionKeyFrames(), ticks),
-                delayStack(bone.scaleKeyFrames(), ticks), delayFrames(bone.bendKeyFrames(), ticks))));
+                delayStack(bone.rotationKeyFrames(), ticks, ZERO), delayStack(bone.positionKeyFrames(), ticks, ZERO),
+                delayStack(bone.scaleKeyFrames(), ticks, ONE), delayFrames(bone.bendKeyFrames(), ticks, ZERO))));
         return shifted;
     }
 
-    private static KeyframeStack delayStack(KeyframeStack stack, int ticks) {
-        return new KeyframeStack(delayFrames(stack.xKeyframes(), ticks), delayFrames(stack.yKeyframes(), ticks),
-                delayFrames(stack.zKeyframes(), ticks));
+    private static KeyframeStack delayStack(KeyframeStack stack, int ticks, List<Expression> neutral) {
+        return new KeyframeStack(delayFrames(stack.xKeyframes(), ticks, neutral), delayFrames(stack.yKeyframes(), ticks, neutral),
+                delayFrames(stack.zKeyframes(), ticks, neutral));
     }
 
-    private static List<Keyframe> delayFrames(List<Keyframe> frames, int ticks) {
+    private static List<Keyframe> delayFrames(List<Keyframe> frames, int ticks, List<Expression> neutral) {
         if (frames.isEmpty()) return frames;
-        // Keyframe lengths are deltas. Inserting an initial hold moves every original frame by the same amount.
-        Keyframe first = frames.getFirst();
-        var pose = first.length() == 0 ? first.endValue() : first.startValue();
+        // Keyframe lengths are deltas. Hold the channel default until the original timeline starts.
         var delayed = new ArrayList<Keyframe>(frames.size() + 1);
-        delayed.add(new Keyframe(ticks, pose, pose));
+        delayed.add(new Keyframe(ticks, neutral, neutral));
         delayed.addAll(frames);
         return delayed;
     }

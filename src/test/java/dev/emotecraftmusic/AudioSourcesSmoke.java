@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 /** Standalone checks for streamed downloads and duration-aware clip conversion. */
 public final class AudioSourcesSmoke {
     public static void main(String[] args) throws Exception {
+        verifyChatSpeechInput();
         verifyDownloads();
         verifyMediaError();
         verifyOriginalOpus();
@@ -30,13 +31,22 @@ public final class AudioSourcesSmoke {
         }
     }
 
+    private static void verifyChatSpeechInput() {
+        for (String message : List.of("", " ", "!", "?", ".", "\u3002", "\u2665\uFE0F", "\uD83D\uDE00", " !? ")) {
+            require(!ChatSpeech.hasSpeakableText(message), "symbol-only chat must skip speech: " + message);
+        }
+        for (String message : List.of("a", "7", "\u597D", "\u597D\uFF01", "hello?", "\uD840\uDC00")) {
+            require(ChatSpeech.hasSpeakableText(message), "chat with letters or digits can be spoken: " + message);
+        }
+    }
+
     /** Opt-in network smoke. Only run with the repository's public-audio example. */
     private static void verifySourceExample(Path script) throws Exception {
         Path directory = Files.createTempDirectory("emusic-source-playback-");
-        try {
-            var sources = new AudioSources(new MusicTracks(directory));
-            var source = sources.custom().importScript(script);
-            sources.custom().setActive(source.id());
+        var sources = new AudioSources(new MusicTracks(directory));
+        try (var custom = sources.custom()) {
+            var source = custom.importScript(script);
+            custom.setActive(source.id());
             var found = sources.search("crowd");
             require(found.size() == 1 && found.getFirst().kind() == TrackSource.Kind.SOURCE, "source search result");
             var stages = new ArrayList<String>();

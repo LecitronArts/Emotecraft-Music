@@ -9,6 +9,7 @@ public final class PlaybackQueueSmoke {
         loopAndSkip();
         editsKeepPosition();
         historyNavigation();
+        presetHistoryNavigation();
         replacementAndShuffle();
         for (var mode : PlaybackMode.values()) require(PlaybackMode.fromKey(mode.key()) == mode, "mode key round-trips");
         require(PlaybackMode.fromKey(null) == PlaybackMode.SEQUENTIAL, "unset mode defaults to sequential");
@@ -105,6 +106,28 @@ public final class PlaybackQueueSmoke {
         require(seen.size() == 3 && queue.entries().equals(visible), "duplicate tracks play by ID without reordering rows");
         for (int i = 0; i < 3; i++) require(queue.started(queue.previous()), "replacement keeps back history");
         require(queue.currentListId() == 0, "old history is not a row in the new queue");
+    }
+
+    private static void presetHistoryNavigation() {
+        var queue = new PlaybackQueue();
+        var source = TrackSource.demo();
+        var action = java.util.UUID.randomUUID();
+        var preset = new MusicPreset(java.util.UUID.randomUUID(), "Preset", source, action, 500, 700, -3);
+        var plain = queue.started(source);
+        var bound = queue.started(source, preset);
+        queue.started(TrackSource.library("other"));
+
+        var previous = queue.previous();
+        require(previous.entry().equals(bound) && preset.equals(previous.entry().preset()),
+                "previous restores the preset snapshot for the actual playback");
+        require(queue.started(previous), "replay preset through history");
+        var beforePreset = queue.previous();
+        require(beforePreset.entry().equals(plain) && beforePreset.entry().preset() == null,
+                "the same source can also be replayed without binding");
+        require(queue.started(beforePreset), "replay unbound entry through history");
+        var forward = queue.next(PlaybackMode.SEQUENTIAL);
+        require(preset.equals(forward.entry().preset()), "forward history preserves the preset too");
+        require(queue.entries().isEmpty(), "presets do not enter the visible playlist");
     }
 
     private static void require(boolean passed, String description) {

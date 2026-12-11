@@ -10,6 +10,8 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -18,6 +20,7 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundSource;
 import dev.emotecraftmusic.mixin.MusicSoundClock;
 import io.github.kosmx.emotes.main.emotePlay.instances.EmoteSoundInstance;
 import io.github.kosmx.emotes.common.opus.OpusSound;
@@ -32,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
@@ -55,8 +59,14 @@ public final class MusicMod implements ClientModInitializer {
     private final PlaybackHistory history = new PlaybackHistory(tracks.directory().resolve("history.json"));
     // Command handlers and these fields belong to the Minecraft client thread.
     private static MusicMod instance;
+    private static final LocalPlaybackEchoes LOCAL_PLAYBACK_ECHOES = new LocalPlaybackEchoes();
     private boolean startupRuntimePromptHandled;
-    private final PlaybackQueue queue = new PlaybackQueue();
+    private final MusicListFile<TrackSource> queueFile = new MusicListFile<>(tracks.directory().resolve("queue.json"),
+            new com.google.gson.reflect.TypeToken<java.util.List<TrackSource>>() {});
+    private final LocalPlaylists localPlaylists = new LocalPlaylists(tracks.directory().resolve("playlists.json"));
+    private final PlaybackQueue queue = new PlaybackQueue(queueFile::save);
+    private final Path chatSpeechPreference = tracks.directory().resolve("chat-speech-enabled");
+    private boolean chatSpeechEnabled;
     private Request loading;
     private EmoteSoundInstance activeSound;
     private ActiveTrack completed;
@@ -66,6 +76,7 @@ public final class MusicMod implements ClientModInitializer {
     private ActiveTrack owned;
     private long playbackRevision;
     private long pausedAt = -1;
+    private final MusicDucking backgroundMusic = new MusicDucking();
     private EmoteSoundInstance pausedSound;
     private long pauseStartedAt;
     private final MusicHud hud = new MusicHud(this);
@@ -87,16 +98,30 @@ public final class MusicMod implements ClientModInitializer {
         startupRuntimePromptHandled = Files.isRegularFile(runtimePromptDismissed);
         runtimeSetup.scan();
         hud.register();
+        chatSpeechEnabled = ChatSpeech.supported() && Files.isRegularFile(chatSpeechPreference);
+        ClientSendMessageEvents.CHAT.register(message -> speakChat(Minecraft.getInstance(), message));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            LOCAL_PLAYBACK_ECHOES.clear();
+            cancelChatSpeech();
+        });
+        SstvTransfer.register();
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            SstvTransfer.shutdown();
             runtimeSetup.cancel();
             loader.shutdownNow();
             sources.netease().close();
+            sources.custom().close();
             try {
                 history.shutdown();
             } catch (IOException e) {
                 LOG.warn("Could not flush playback history", e);
             }
+            try { queueFile.shutdown(); }
+            catch (IOException e) { LOG.warn("Could not flush music queue", e); }
+            try { localPlaylists.shutdown(); }
+            catch (IOException e) { LOG.warn("Could not flush local playlists", e); }
             hud.clear();
+            hud.sstv().release(client);
             StudioTrackArtwork.shutdown(client);
             StudioBackdrop.close();
             StudioNanoVG.shutdown();
@@ -112,6 +137,8 @@ public final class MusicMod implements ClientModInitializer {
         } catch (IOException e) {
             LOG.warn("Could not load search history", e);
         }
+        queue.restoreRows(queueFile.load(ignored -> {}));
+        localPlaylists.load();
         try { neteaseHistory.load(); }
         catch (IOException e) { LOG.warn("Could not load NetEase search history", e); }
         try { sources.netease().restoreSession(); }
@@ -121,7 +148,10 @@ public final class MusicMod implements ClientModInitializer {
         var openStudio = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.emotecraft_music.open_studio",
                 InputConstants.KEY_K, category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            SstvTransfer.tick(client);
+            showSourceAlert(client);
             advancePlayback(client);
+            updateBackgroundMusic(client);
             hud.tick(client);
             maybeOfferRuntimeSetup(client);
             while (openStudio.consumeClick()) {
@@ -207,6 +237,24 @@ public final class MusicMod implements ClientModInitializer {
 
 
     PlaybackQueue queue() { return queue; }
+    LocalPlaylists localPlaylists() { return localPlaylists; }
+
+    Component queueStorageWarning() {
+        if (queueFile.readFailed()) return tr("emotecraft_music.queue.restore_failed");
+        if (queueFile.writeFailed()) return tr("emotecraft_music.queue.save_failed");
+        return null;
+    }
+
+    boolean loadLocalPlaylist(Minecraft client, LocalPlaylists.Playlist playlist, BiConsumer<Component, Boolean> report) {
+        if (busy()) {
+            fail(report, tr("emotecraft_music.playback.busy"));
+            return false;
+        }
+        if (playing(client) != null && !stopOwned((IPlayerEntity) client.player, report)) return false;
+        clearContinuation();
+        queue.replace(playlist.tracks());
+        return true;
+    }
 
     long nextQueueId() {
         var mode = MusicControls.playbackMode();
@@ -230,6 +278,23 @@ public final class MusicMod implements ClientModInitializer {
 
     private static final net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId PLAYLIST_TOAST =
             new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId();
+
+    private static final net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId SOURCE_UPDATE_TOAST =
+            new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId();
+
+    private void showSourceAlert(Minecraft client) {
+        var alert = sources.custom().pollAlert();
+        if (alert == null) return;
+        var title = Component.translatable("emotecraft_music.source.update_available", alert.name());
+        net.minecraft.client.gui.components.toasts.SystemToast.add(client.gui.toastManager(), SOURCE_UPDATE_TOAST,
+                title, Component.literal(alert.log().lines().findFirst().orElse("")));
+        var message = title.copy().append("\n").append(Component.literal(alert.log()));
+        if (alert.url() != null) {
+            message.append("\n").append(Component.literal(alert.url()).withStyle(style -> style
+                    .withUnderlined(true).withClickEvent(new net.minecraft.network.chat.ClickEvent.OpenUrl(java.net.URI.create(alert.url())))));
+        }
+        client.gui.chatListener().handleSystemMessage(message, false);
+    }
 
     static void playlistNotice(Minecraft client, Component title, Component detail) {
         net.minecraft.client.gui.components.toasts.SystemToast.addOrUpdate(client.gui.toastManager(), PLAYLIST_TOAST, title, detail);
@@ -308,7 +373,47 @@ public final class MusicMod implements ClientModInitializer {
 
     private int navigate(Minecraft client, PlaybackQueue.Selection selection, BiConsumer<Component, Boolean> report) {
         if (selection == null) return fail(report, tr("emotecraft_music.queue.no_selection"));
-        return start(client, selection.source(), selection, report);
+        var preset = selection.entry().preset();
+        return preset == null ? start(client, selection.source(), selection, report)
+                : startPreset(client, preset, selection, report);
+    }
+
+    boolean chatSpeechEnabled() { return chatSpeechEnabled; }
+
+    void toggleChatSpeech(BiConsumer<Component, Boolean> report) {
+        if (!ChatSpeech.supported()) {
+            fail(report, tr("emotecraft_music.chat_speech.unavailable"));
+            return;
+        }
+        try {
+            if (chatSpeechEnabled) {
+                Files.deleteIfExists(chatSpeechPreference);
+                cancelChatSpeech();
+            } else {
+                Files.createDirectories(chatSpeechPreference.getParent());
+                if (!Files.isRegularFile(chatSpeechPreference)) Files.createFile(chatSpeechPreference);
+            }
+            chatSpeechEnabled = !chatSpeechEnabled;
+        } catch (IOException e) {
+            LOG.warn("Could not save chat speech preference", e);
+            fail(report, tr("emotecraft_music.chat_speech.save_failed"));
+        }
+    }
+
+    private void cancelChatSpeech() {
+        if (loading != null && loading.source.kind() == TrackSource.Kind.CHAT_SPEECH) cancel();
+    }
+
+    private void speakChat(Minecraft client, String message) {
+        if (!chatSpeechEnabled || client.player == null || !ChatSpeech.hasSpeakableText(message)) return;
+        // Do not replace music, a normal emote, or a previous chat line that is still playing.
+        if (busy() || playing(client) != null || completed != null
+                || ((IPlayerEntity) client.player).isPlayingEmote()) {
+            fail(chat(client), tr("emotecraft_music.chat_speech.busy"));
+            return;
+        }
+        start(client, TrackSource.chatSpeech(), null, 0, 0,
+                progress -> sources.synthesizeChat(message, progress), chat(client), false, null, message);
     }
 
     private static BiConsumer<Component, Boolean> chat(Minecraft client) {
@@ -319,10 +424,24 @@ public final class MusicMod implements ClientModInitializer {
     }
 
     void stop(Minecraft client) {
+        hud.sstv().dismissFromShortcut();
+        SstvTransfer.cancelSend(client, chat(client));
         clearContinuation();
         if (loading != null) cancel();
         if (playing(client) != null) stop(client, chat(client));
         clearContinuation();
+    }
+
+    public static float backgroundMusicGain() {
+        return instance == null ? 1f : instance.backgroundMusic.gain();
+    }
+
+    private void updateBackgroundMusic(Minecraft client) {
+        var sound = client.isPaused() ? null : ownedSound(client);
+        var manager = client.getSoundManager();
+        boolean audible = sound != null && sound.getVolume() > 0f
+                && client.options.getFinalSoundSourceVolume(SoundSource.PLAYERS) > 0f && manager.isActive(sound);
+        if (backgroundMusic.update(audible, Util.getMillis())) manager.refreshCategoryVolume(SoundSource.MUSIC);
     }
 
     private void advancePlayback(Minecraft client) {
@@ -360,7 +479,7 @@ public final class MusicMod implements ClientModInitializer {
         }
         attemptedOnCompletion.add(next.entry().id());
         if (start(client, next.source(), next, 0, 0,
-                progress -> sources.load(next.source(), progress), chat(client), true) == 0) clearContinuation();
+                progress -> sources.load(next.source(), progress), chat(client), true, null) == 0) clearContinuation();
     }
 
     private void clearContinuation() {
@@ -369,13 +488,19 @@ public final class MusicMod implements ClientModInitializer {
     }
 
     int startPreset(Minecraft client, MusicPreset preset, BiConsumer<Component, Boolean> report) {
+        return startPreset(client, preset, null, report);
+    }
+
+    private int startPreset(Minecraft client, MusicPreset preset, PlaybackQueue.Selection selection,
+                            BiConsumer<Component, Boolean> report) {
         try {
             var action = MusicChoreography.resolve(preset.actionId());
             AudioClip clip = preset.clip();
             long lyricStart = clip == null ? 0 : clip.startMillis();
             long leadIn = Math.max(0, -preset.actionOffsetTicks()) * 50L;
-            return start(client, preset.source(), null, lyricStart, leadIn,
-                    progress -> MusicChoreography.combine(sources.load(preset.source(), clip, progress), action, preset.actionOffsetTicks()), report);
+            return start(client, preset.source(), selection, lyricStart, leadIn,
+                    progress -> MusicChoreography.combine(sources.load(preset.source(), clip, progress), action, preset.actionOffsetTicks()),
+                    report, false, preset);
         } catch (IOException | IllegalArgumentException e) {
             return fail(report, MusicText.failure(e, tr("emotecraft_music.preset.invalid_timing")));
         }
@@ -388,8 +513,11 @@ public final class MusicMod implements ClientModInitializer {
     static MusicMod instance() { return instance; }
     MusicHud hud() { return hud; }
 
+    FfmpegRuntime sstvFfmpeg() { return new FfmpegRuntime(runtimeSetup); }
+    MusicTracks sstvTracks() { return tracks; }
+
     boolean busy() {
-        return loading != null;
+        return loading != null || SstvTransfer.busy();
     }
 
     long preparingQueueId() {
@@ -418,6 +546,7 @@ public final class MusicMod implements ClientModInitializer {
                 || !emotes.isPlayingEmote() || (emotes.emotecraft$getEmote().getCurrentAnimationInstance() != null
                 && emotes.emotecraft$getEmote().getCurrentAnimationInstance() != owned.animation()))) {
             if (owned.player() == player && player instanceof IPlayerEntity entity && !entity.isPlayingEmote()
+                    && owned.source().kind() != TrackSource.Kind.CHAT_SPEECH
                     && activeSound != null && activeSound.finished()) completed = owned;
             owned = null;
             activeSound = null;
@@ -436,6 +565,10 @@ public final class MusicMod implements ClientModInitializer {
     }
 
     boolean hudPaused() { return pausedAt >= 0; }
+
+    long hudSpeechPosition(Minecraft client) {
+        return owned != null && owned.source().kind() == TrackSource.Kind.CHAT_SPEECH ? hudPosition(client) : -1;
+    }
 
     long hudPosition(Minecraft client) {
         if (pausedAt >= 0 && playing(client) != null) return pausedAt;
@@ -522,7 +655,7 @@ public final class MusicMod implements ClientModInitializer {
         // choreography together without downloading, recording history or advancing the queue.
         starting = track;
         try {
-            if (!ClientEmoteAPI.playEmote(track.animation(), millis / 50f)) {
+            if (!playLocalAudio(track.player(), track.animation(), millis / 50f)) {
                 report.accept(failure, true);
                 return false;
             }
@@ -567,16 +700,34 @@ public final class MusicMod implements ClientModInitializer {
         if (instance != null) instance.hud.renderBackdrop(renderer);
     }
 
+    static boolean playLocalAudio(LocalPlayer player, Animation animation, float tick) {
+        // Emotecraft sends the packet before starting the local animation. Remember the ID
+        // first so even an inline relay reply cannot start a second copy.
+        UUID playerId = player.getUUID();
+        UUID animationId = animation.uuid();
+        boolean newlyRemembered = LOCAL_PLAYBACK_ECHOES.remember(playerId, animationId);
+        if (ClientEmoteAPI.playEmote(animation, tick)) return true;
+        if (newlyRemembered) LOCAL_PLAYBACK_ECHOES.forget(playerId, animationId);
+        return false;
+    }
+
+    public static boolean isLocalPlaybackEcho(UUID player, Animation animation, boolean forced) {
+        var local = Minecraft.getInstance().player;
+        return local != null && local.getUUID().equals(player)
+                && LOCAL_PLAYBACK_ECHOES.isEcho(player, animation.uuid(), forced);
+    }
+
     // These hooks are local-client only; server-driven and remote emotes stay on the EC path.
     public static boolean startingMusic(Object player) {
         var mod = instance;
-        return mod != null && mod.starting != null && mod.starting.player() == player;
+        return SstvTransfer.owns(player) || (mod != null && mod.starting != null && mod.starting.player() == player);
     }
 
     public static boolean ownsPlayback(Object player) {
         var mod = instance;
         var client = Minecraft.getInstance();
-        return mod != null && mod.pausedAt < 0 && player == client.player && mod.playing(client) != null;
+        return SstvTransfer.owns(player)
+                || (mod != null && mod.pausedAt < 0 && player == client.player && mod.playing(client) != null);
     }
 
     public static boolean deferEmote(Animation animation, float tick) {
@@ -638,28 +789,34 @@ public final class MusicMod implements ClientModInitializer {
 
     private int start(Minecraft client, TrackSource source, PlaybackQueue.Selection selection, long lyricStart, long leadIn, TrackLoad load,
                       BiConsumer<Component, Boolean> report) {
-        return start(client, source, selection, lyricStart, leadIn, load, report, false);
+        return start(client, source, selection, lyricStart, leadIn, load, report, false, null);
     }
 
     private int start(Minecraft client, TrackSource source, PlaybackQueue.Selection selection, long lyricStart, long leadIn,
-                      TrackLoad load, BiConsumer<Component, Boolean> report, boolean automatic) {
+                      TrackLoad load, BiConsumer<Component, Boolean> report, boolean automatic, MusicPreset preset) {
+        return start(client, source, selection, lyricStart, leadIn, load, report, automatic, preset, null);
+    }
+
+    private int start(Minecraft client, TrackSource source, PlaybackQueue.Selection selection, long lyricStart, long leadIn,
+                      TrackLoad load, BiConsumer<Component, Boolean> report, boolean automatic, MusicPreset preset,
+                      String speechText) {
         if (loading != null && loading.player != client.player) cancel();
-        if (loading != null) return fail(report, tr("emotecraft_music.playback.busy"));
+        if (busy()) return fail(report, tr("emotecraft_music.playback.busy"));
         LocalPlayer player = client.player;
         if (!(player instanceof IPlayerEntity emotes)) return fail(report, tr("emotecraft_music.playback.world_required"));
         if (playing(client) == null && emotes.isPlayingEmote()) {
             return fail(report, tr("emotecraft_music.playback.emote_active"));
         }
 
-        var request = new Request(player, source, selection, lyricStart, leadIn, automatic);
+        var request = new Request(player, source, selection, lyricStart, leadIn, automatic, preset, speechText);
         loading = request;
         request.progress = tr("emotecraft_music.playback.loading", MusicText.title(source));
         request.task = loader.submit(() -> {
             try {
-                Animation animation = load.load(message -> client.execute(() -> {
+                PreparedMusic prepared = PreparedMusic.decode(load.load(message -> client.execute(() -> {
                     if (loading == request && client.player == request.player) request.progress = message;
-                }));
-                client.execute(() -> finish(client, request, source, animation, null, report));
+                })));
+                client.execute(() -> finish(client, request, source, prepared, null, report));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 client.execute(() -> finish(client, request, source, null, e, report));
@@ -671,7 +828,7 @@ public final class MusicMod implements ClientModInitializer {
         return 1;
     }
 
-    private void finish(Minecraft client, Request request, TrackSource source, Animation animation, Exception failure, BiConsumer<Component, Boolean> report) {
+    private void finish(Minecraft client, Request request, TrackSource source, PreparedMusic prepared, Exception failure, BiConsumer<Component, Boolean> report) {
         if (loading != request) return;
         loading = null;
         // Never start a completed load in a different world or after the user has cancelled it.
@@ -694,10 +851,16 @@ public final class MusicMod implements ClientModInitializer {
             fail(report, tr("emotecraft_music.playback.emote_started"));
             return;
         }
-        var track = new ActiveTrack(request.player, animation, source, request.lyricStart, request.leadIn);
+        boolean speech = source.kind() == TrackSource.Kind.CHAT_SPEECH;
+        if (speech && (SstvTransfer.busy() || playing(client) != null || completed != null)) {
+            fail(report, tr("emotecraft_music.chat_speech.busy"));
+            return;
+        }
+        var animation = prepared.animation();
+        var track = new ActiveTrack(request.player, prepared, source, request.lyricStart, request.leadIn);
         starting = track;
         try {
-            if (!ClientEmoteAPI.playEmote(animation)) {
+            if (!playLocalAudio(request.player, animation, 0)) {
                 clearContinuation();
                 fail(report, tr("emotecraft_music.playback.start_refused"));
                 return;
@@ -707,12 +870,16 @@ public final class MusicMod implements ClientModInitializer {
             playbackRevision++;
             activeSound = null;
             clearContinuation();
-            if (request.selection == null) queue.started(source);
-            else queue.started(request.selection);
-            hud.prepare(client, source, track.lyricStart(), track.leadIn(), duration(animation));
+            if (!speech) {
+                if (request.selection == null) queue.started(source, request.preset);
+                else queue.started(request.selection);
+            }
+            if (speech) hud.prepareSpeech(request.speechText, duration(animation));
+            else hud.prepare(client, source, track.lyricStart(), track.leadIn(), duration(animation));
         } finally {
             starting = null;
         }
+        if (speech) return;
         var saved = history.record(source);
         report.accept(tr("emotecraft_music.playback.started"), false);
         saved.whenCompleteAsync((ignored, error) -> {
@@ -729,12 +896,8 @@ public final class MusicMod implements ClientModInitializer {
 
     int stop(Minecraft client, BiConsumer<Component, Boolean> report) {
         var player = client.player;
+        if (cancelLoading(client, report)) return 1;
         clearContinuation();
-        if (loading != null && loading.player == player) {
-            cancel();
-            report.accept(tr("emotecraft_music.playback.cancelled"), false);
-            return 1;
-        }
         if (playing(client) == null || !(player instanceof IPlayerEntity emotes)) {
             clearContinuation();
             return fail(report, tr("emotecraft_music.playback.nothing_to_stop"));
@@ -760,6 +923,14 @@ public final class MusicMod implements ClientModInitializer {
         activeSound = null;
         clearContinuation();
         hud.stop();
+        return true;
+    }
+
+    boolean cancelLoading(Minecraft client, BiConsumer<Component, Boolean> report) {
+        if (loading == null || loading.player != client.player) return false;
+        clearContinuation();
+        cancel();
+        report.accept(tr("emotecraft_music.playback.cancelled"), false);
         return true;
     }
 
@@ -809,19 +980,26 @@ public final class MusicMod implements ClientModInitializer {
         final TrackSource source;
         final PlaybackQueue.Selection selection;
         final boolean automatic;
+        final MusicPreset preset;
         final long lyricStart, leadIn;
+        final String speechText;
         Component progress;
         java.util.concurrent.Future<?> task;
 
-        Request(LocalPlayer player, TrackSource source, PlaybackQueue.Selection selection, long lyricStart, long leadIn, boolean automatic) {
+        Request(LocalPlayer player, TrackSource source, PlaybackQueue.Selection selection, long lyricStart, long leadIn,
+                boolean automatic, MusicPreset preset, String speechText) {
             this.player = player;
             this.source = source;
             this.selection = selection;
             this.automatic = automatic;
+            this.preset = preset;
+            this.speechText = speechText;
             this.lyricStart = lyricStart;
             this.leadIn = leadIn;
         }
     }
 
-    private record ActiveTrack(LocalPlayer player, Animation animation, TrackSource source, long lyricStart, long leadIn) {}
+    private record ActiveTrack(LocalPlayer player, PreparedMusic prepared, TrackSource source, long lyricStart, long leadIn) {
+        Animation animation() { return prepared.animation(); }
+    }
 }

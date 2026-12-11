@@ -5,10 +5,10 @@
     "name": "Emotecraft demo playlist",
     "list": [
       {
-        "id": "demo_crowd",
+        "id": "kw_crowd",
         "name": "Concert crowd",
         "singer": "MDN Web Audio example",
-        "source": "demo",
+        "source": "kw",
         "interval": null,
         "meta": {
           "songId": "crowd",

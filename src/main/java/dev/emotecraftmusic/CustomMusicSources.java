@@ -30,11 +30,12 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
 /** Persistent local LX source registry. Only import scripts from authors you trust. */
-final class CustomMusicSources {
+final class CustomMusicSources implements AutoCloseable {
     record Source(String id, String name, String description, boolean searchable, boolean catalogSearch, boolean initialized, boolean disabled) {
         boolean canSearch() { return searchable || catalogSearch; }
     }
@@ -63,7 +64,8 @@ final class CustomMusicSources {
         int line() { return line; }
     }
 
-    private record Entry(Source source, Map<String, List<String>> qualities) {}
+    private record Entry(Source source, Map<String, List<String>> qualities, Set<String> localActions) {}
+    record SourceAlert(String name, String log, String url) {}
     private record Registry(String active, LinkedHashMap<String, Entry> entries) {}
     record Payload(String id, String platform, JsonObject musicInfo) {}
 
@@ -77,11 +79,36 @@ final class CustomMusicSources {
     private static final int MAX_SEARCH_ROW_CHARS = 16 * 1024;
     private static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern PLATFORM = Pattern.compile("[A-Za-z0-9_-]{1,32}");
-    private static final Pattern TAG = Pattern.compile("(?m)^\\s*\\*?\\s*@(name|description|version|author|homepage)[ \\t]+([^\\r\\n]+)");
+    private static final Pattern TAG = Pattern.compile("^\\s?\\*\\s?@(name|description|version|author|homepage)\\s(.+)$");
+    private static final Map<String, Integer> HEADER_LENGTHS = Map.of(
+            "name", 24, "description", 36, "author", 56, "homepage", 1024, "version", 36);
+    private static final Set<String> LX_PLATFORMS = Set.of("kw", "kg", "tx", "wy", "mg", "local");
+    private static final List<String> LOCAL_ACTIONS = List.of("musicUrl", "lyric", "pic");
     private static final List<String> QUALITIES = List.of("128k", "320k", "flac", "flac24bit");
     private final Path directory;
 
     private final RuntimeSetup runtime;
+    private final Map<String, LxScriptRuntime.Session> sessions = new java.util.HashMap<>();
+    private final java.util.concurrent.ArrayBlockingQueue<SourceAlert> alerts = new java.util.concurrent.ArrayBlockingQueue<>(32);
+    private boolean closed;
+
+    SourceAlert pollAlert() { return alerts.poll(); }
+
+    @Override public void close() {
+        synchronized (sessions) {
+            closed = true;
+            sessions.values().forEach(LxScriptRuntime.Session::close);
+            sessions.clear();
+        }
+        alerts.clear();
+    }
+
+    private void closeSession(String id) {
+        synchronized (sessions) {
+            var session = sessions.remove(id);
+            if (session != null) session.close();
+        }
+    }
 
     CustomMusicSources(Path directory) {
         this(directory, new RuntimeSetup(directory.toAbsolutePath().resolveSibling("runtime")));
@@ -130,8 +157,9 @@ final class CustomMusicSources {
     private synchronized Source register(byte[] bytes, String filename) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         String script = decode(bytes);
-        String start = script.stripLeading();
-        if (start.isBlank() || start.startsWith("<")) throw new IOException("Invalid custom source file.");
+        if (!script.startsWith("/*") || script.indexOf("*/", 2) < 0) {
+            throw new MusicText.Failure("emotecraft_music.source.script_header");
+        }
         String id = digest(bytes);
         var registry = readRegistry();
         var existing = registry.entries().get(id);
@@ -141,7 +169,7 @@ final class CustomMusicSources {
         var source = new Source(id, string(metadata.get("name")), string(metadata.get("description")), false, false, false, false);
         Files.createDirectories(directory);
         atomicWrite(scriptPath(id), bytes);
-        registry.entries().put(id, new Entry(source, Map.of()));
+        registry.entries().put(id, new Entry(source, Map.of(), Set.of()));
         try {
             writeRegistry(registry);
         } catch (IOException e) {
@@ -155,6 +183,7 @@ final class CustomMusicSources {
         var registry = readRegistry();
         if (registry.entries().remove(id) == null) return;
         writeRegistry(new Registry(Objects.equals(id, registry.active()) ? null : registry.active(), registry.entries()));
+        closeSession(id);
         Files.deleteIfExists(scriptPath(id));
     }
 
@@ -172,8 +201,9 @@ final class CustomMusicSources {
                 var source = current.source();
                 var disabled = new Source(source.id(), source.name(), source.description(), source.searchable(),
                         source.catalogSearch(), source.initialized(), true);
-                registry.entries().put(previous, new Entry(disabled, current.qualities()));
+                registry.entries().put(previous, new Entry(disabled, current.qualities(), current.localActions()));
                 writeRegistry(new Registry(null, registry.entries()));
+                closeSession(previous);
                 return;
             }
             selected = lookup(registry, id);
@@ -181,13 +211,19 @@ final class CustomMusicSources {
         var metadata = new JsonObject();
         metadata.addProperty("name", selected.source().name());
         metadata.addProperty("description", selected.source().description());
-        JsonElement initialization = run(selected, null);
+        // Open before committing the new selection. Script errors leave the old source selected.
+        var session = session(selected);
         Entry initialized;
-        try { initialized = inspect(id, metadata, initialization); }
-        catch (IOException e) { throw new ScriptException(ScriptException.Kind.INITIALIZATION, 0); }
+        try { initialized = inspect(id, metadata, session.initialization()); }
+        catch (IOException e) {
+            closeSession(id);
+            throw new ScriptException(ScriptException.Kind.INITIALIZATION, 0);
+        }
         synchronized (this) {
             var registry = readRegistry();
             if (!Objects.equals(previous, registry.active()) || !selected.equals(registry.entries().get(id))) {
+                var current = registry.entries().get(id);
+                if (current == null || !current.source().initialized() || current.source().disabled()) closeSession(id);
                 throw new MusicText.Failure("emotecraft_music.source.source_changed");
             }
             registry.entries().put(id, initialized);
@@ -203,6 +239,9 @@ final class CustomMusicSources {
     synchronized TrackSource importTrack(String platform, String musicInfoJson, String title) throws IOException {
         var entry = active(readRegistry());
         supportedQualities(entry, platform);
+        if (platform.equals("local") && !entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl")) {
+            throw new IOException("Custom source does not resolve local music URLs.");
+        }
         if (musicInfoJson == null || musicInfoJson.length() > MAX_TRACK_CHARS) throw new IOException("Invalid custom track musicInfo size.");
         return track(entry.source().id(), platform, object(parse(musicInfoJson)), title);
     }
@@ -217,7 +256,8 @@ final class CustomMusicSources {
             var music = LxPlaylist.musicInfo(row);
             if (music == null) continue;
             String platform = string(music.get("source"));
-            if (platform == null || "local".equals(platform) || !entry.qualities().containsKey(platform)) continue;
+            if (platform == null || !entry.qualities().containsKey(platform)
+                    || (platform.equals("local") && !entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl"))) continue;
             var meta = music.getAsJsonObject("meta");
             String songId = meta.get("songId").getAsString();
             var key = new PlaylistTrackKey(platform, songId, "kg".equals(platform) ? string(meta.get("hash")) : null);
@@ -360,44 +400,116 @@ final class CustomMusicSources {
     }
 
     private URI resolve(Entry entry, Payload payload) throws IOException, InterruptedException {
-        if (Thread.interrupted()) throw new InterruptedException();
-        var music = LxPlaylist.playbackInfo(payload.platform(), payload.musicInfo());
-        var info = new JsonObject();
-        info.addProperty("type", quality(entry, payload.platform(), music));
-        info.add("musicInfo", music);
-        var request = new JsonObject();
-        request.addProperty("source", payload.platform());
-        request.addProperty("action", "musicUrl");
-        request.add("info", info);
-        var result = run(entry, new LxScriptRuntime.Action("request", request));
+        return resultUrl(invoke(entry, payload, "musicUrl"));
+    }
+
+    JsonObject localLyrics(String value) throws IOException, InterruptedException {
+        var payload = payload(value);
+        var entry = localAction(payload, "lyric");
+        if (entry == null) return null;
+        var result = object(invoke(entry, payload, "lyric"));
+        String lyric = string(result.get("lyric"));
+        if (lyric == null || lyric.length() > 51_200) throw new IOException("Invalid LX lyric response.");
+        var lyrics = new JsonObject();
+        lyrics.addProperty("lyric", lyric);
+        for (String key : List.of("tlyric", "rlyric", "lxlyric")) {
+            String text = string(result.get(key));
+            lyrics.addProperty(key, text != null && text.length() < (key.equals("lxlyric") ? 8192 : 5120) ? text : null);
+        }
+        return lyrics;
+    }
+
+    URI localPicture(String value) throws IOException, InterruptedException {
+        var payload = payload(value);
+        var entry = localAction(payload, "pic");
+        return entry == null ? null : resultUrl(invoke(entry, payload, "pic"));
+    }
+
+    private Entry localAction(Payload payload, String action) throws IOException, InterruptedException {
+        if (!"local".equals(payload.platform())) return null;
+        var entry = entryFor(payload);
+        // Refresh capabilities on first use after upgrading an already enabled local source.
+        if (entry.localActions().isEmpty()) {
+            var metadata = new JsonObject();
+            metadata.addProperty("name", entry.source().name());
+            metadata.addProperty("description", entry.source().description());
+            entry = inspect(entry.source().id(), metadata, session(entry).initialization());
+        }
+        return entry.localActions().contains(action) ? entry : null;
+    }
+
+    private static URI resultUrl(JsonElement result) throws IOException, InterruptedException {
         String url = string(result);
-        if (url == null || url.length() > 2048) throw new IOException("Custom source did not return a valid music URL.");
+        if (url == null || url.length() > 2048 || !(url.startsWith("http:") || url.startsWith("https:"))) {
+            throw new IOException("Custom source did not return a valid URL.");
+        }
         return LxScriptRuntime.mediaUri(url);
     }
 
+    private JsonElement invoke(Entry entry, Payload payload, String action) throws IOException, InterruptedException {
+        var music = LxPlaylist.playbackInfo(payload.platform(), payload.musicInfo());
+        var info = new JsonObject();
+        if (action.equals("musicUrl")) info.addProperty("type", quality(entry, payload.platform(), music));
+        info.add("musicInfo", music);
+        var request = new JsonObject();
+        request.addProperty("source", payload.platform());
+        request.addProperty("action", action);
+        request.add("info", info);
+        return run(entry, new LxScriptRuntime.Action("request", request));
+    }
+
     private JsonElement run(Entry entry, LxScriptRuntime.Action action) throws IOException, InterruptedException {
-        var id = entry.source().id();
-        byte[] bytes = readFile(scriptPath(id), MAX_SCRIPT_BYTES);
-        if (!digest(bytes).equals(id)) throw new IOException("Custom source script changed on disk; re-import it before use.");
-        String script = decode(bytes);
-        return LxScriptRuntime.execute(runtime, script, header(script, entry.source().name()), action);
+        var worker = session(entry);
+        synchronized (this) {
+            var current = readRegistry().entries().get(entry.source().id());
+            if (current == null || current.source().disabled()) {
+                closeSession(entry.source().id());
+                throw new MusicText.Failure("emotecraft_music.error.source_disabled");
+            }
+        }
+        return worker.invoke(action);
+    }
+
+    private LxScriptRuntime.Session session(Entry entry) throws IOException, InterruptedException {
+        String id = entry.source().id();
+        // Registry is always locked before sessions. Session initialization never calls back into the registry.
+        synchronized (sessions) {
+            if (closed) throw new IOException("Custom music sources are closed.");
+            byte[] bytes = readFile(scriptPath(id), MAX_SCRIPT_BYTES);
+            if (!digest(bytes).equals(id)) {
+                closeSession(id);
+                throw new IOException("Custom source script changed on disk; re-import it before use.");
+            }
+            var existing = sessions.get(id);
+            if (existing != null && existing.isAlive()) return existing;
+            String script = decode(bytes);
+            var worker = LxScriptRuntime.open(runtime, script, header(script, entry.source().name()),
+                    alert -> alerts.offer(new SourceAlert(entry.source().name(), alert.log(), alert.url())));
+            sessions.put(id, worker);
+            return worker;
+        }
     }
 
     private static Entry inspect(String id, JsonObject metadata, JsonElement initialization) throws IOException {
         var init = object(initialization);
         var sources = object(init.get("sources"));
         Map<String, List<String>> qualities = new LinkedHashMap<>();
-        for (var pair : sources.entrySet()) {
-            if (!PLATFORM.matcher(pair.getKey()).matches() || !pair.getValue().isJsonObject()) continue;
-            var capability = pair.getValue().getAsJsonObject();
-            if (!"music".equals(string(capability.get("type"))) || !contains(capability.get("actions"), "musicUrl")) continue;
-            var supported = QUALITIES.stream().filter(q -> contains(capability.get("qualitys"), q)).toList();
-            qualities.put(pair.getKey(), supported.isEmpty() ? List.of("128k") : supported);
+        Set<String> localActions = Set.of();
+        for (String platform : LX_PLATFORMS) {
+            if (!(sources.get(platform) instanceof JsonObject capability) || !"music".equals(string(capability.get("type")))) continue;
+            if (!(capability.get("actions") instanceof JsonArray actions)
+                    || !(capability.get("qualitys") instanceof JsonArray declared)) throw new IOException("Invalid LX source capabilities.");
+            if (platform.equals("local")) {
+                localActions = Set.copyOf(LOCAL_ACTIONS.stream().filter(a -> contains(actions, a)).toList());
+                if (!localActions.isEmpty()) qualities.put(platform, List.of());
+                continue;
+            }
+            var supported = QUALITIES.stream().filter(q -> contains(declared, q)).toList();
+            if (!supported.isEmpty() && contains(actions, "musicUrl")) qualities.put(platform, supported);
         }
-        if (qualities.isEmpty() || qualities.size() > 24)
-            throw new IOException("Custom source must advertise between 1 and 24 LX musicUrl platforms.");
+        if (qualities.isEmpty()) throw new IOException("Custom source does not advertise any supported LX capabilities.");
         return new Entry(new Source(id, string(metadata.get("name")), string(metadata.get("description")),
-                bool(init.get("searchable")), LxCatalog.supports(qualities.keySet()), true, false), Map.copyOf(qualities));
+                bool(init.get("searchable")), LxCatalog.supports(qualities.keySet()), true, false), Map.copyOf(qualities), localActions);
     }
 
     private static TrackSource track(String id, String platform, JsonObject info, String title) throws IOException {
@@ -448,6 +560,12 @@ final class CustomMusicSources {
 
     private static String quality(Entry entry, String platform, JsonObject music) throws IOException {
         var supported = supportedQualities(entry, platform);
+        if (platform.equals("local")) {
+            if (!entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl")) {
+                throw new IOException("Custom source does not resolve local music URLs.");
+            }
+            return null;
+        }
         var qualities = music.get("_types") instanceof JsonObject types ? types : new JsonObject();
         var listed = music.get("types") instanceof JsonArray types ? types : new JsonArray();
         for (String quality : supported) {
@@ -478,7 +596,7 @@ final class CustomMusicSources {
                 var value = pair.getValue();
                 var list = new ArrayList<String>();
                 if (value instanceof JsonArray array) {
-                    if (array.isEmpty() || array.size() > QUALITIES.size()) throw corrupt();
+                    if ((array.isEmpty() && !pair.getKey().equals("local")) || array.size() > QUALITIES.size()) throw corrupt();
                     for (var itemQuality : array) {
                         String quality = string(itemQuality);
                         if (quality == null || !QUALITIES.contains(quality) || list.contains(quality)) throw corrupt();
@@ -491,10 +609,11 @@ final class CustomMusicSources {
                 }
                 qualities.put(pair.getKey(), QUALITIES.stream().filter(list::contains).toList());
             }
+            var actions = Set.copyOf(LOCAL_ACTIONS.stream().filter(action -> contains(item.get("localActions"), action)).toList());
             boolean initialized = !qualities.isEmpty();
             if (!initialized && !bool(item.get("pending"))) throw corrupt();
             entries.put(id, new Entry(new Source(id, name, description, initialized && bool(item.get("searchable")),
-                    LxCatalog.supports(qualities.keySet()), initialized, bool(item.get("disabled"))), Map.copyOf(qualities)));
+                    LxCatalog.supports(qualities.keySet()), initialized, bool(item.get("disabled"))), Map.copyOf(qualities), actions));
         }
         String active = string(root.get("active"));
         if (active != null) {
@@ -523,6 +642,11 @@ final class CustomMusicSources {
                 platforms.add(platform, values);
             });
             row.add("platforms", platforms);
+            if (!entry.localActions().isEmpty()) {
+                var actions = new JsonArray();
+                LOCAL_ACTIONS.stream().filter(entry.localActions()::contains).forEach(actions::add);
+                row.add("localActions", actions);
+            }
             rows.add(row);
         }
         root.add("sources", rows);
@@ -537,11 +661,15 @@ final class CustomMusicSources {
         var data = new JsonObject();
         data.addProperty("name", clean(filename.replaceFirst("(?i)\\.js$", ""), 80));
         for (String key : List.of("description", "author", "homepage", "version")) data.addProperty(key, "");
-        String start = script.stripLeading();
-        int end = start.indexOf("*/");
-        if (start.startsWith("/*") && end >= 0 && end <= 4096) {
-            var matcher = TAG.matcher(start.substring(2, end));
-            while (matcher.find()) data.addProperty(matcher.group(1), clean(matcher.group(2), 180));
+        int end = script.indexOf("*/", 2);
+        if (script.startsWith("/*") && end >= 0) {
+            script.substring(0, end).lines().forEach(line -> {
+                var matcher = TAG.matcher(line);
+                if (!matcher.matches()) return;
+                String value = matcher.group(2).strip();
+                int limit = HEADER_LENGTHS.get(matcher.group(1));
+                data.addProperty(matcher.group(1), value.length() > limit ? value.substring(0, limit) + "..." : value);
+            });
         }
         if (data.get("name").getAsString().isBlank()) data.addProperty("name", "Custom source");
         return data;

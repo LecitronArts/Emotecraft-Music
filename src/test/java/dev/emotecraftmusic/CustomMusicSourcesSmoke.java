@@ -25,6 +25,7 @@ public final class CustomMusicSourcesSmoke {
         try {
             checkImportWithoutCommonPool(root);
             checkSources(root);
+            LxDesktopCompatibilitySmoke.run(root);
             checkGuestTimers(root);
             checkTimersDuringRequests(root);
             checkSearchRowIsolation(root);
@@ -32,7 +33,7 @@ public final class CustomMusicSourcesSmoke {
             checkPlaybackFallback(root);
             CustomMusicPlaylistSmoke.run(root.resolve("playlists"));
             if (args.length == 1 && (args[0].startsWith("https://") || args[0].startsWith("http://"))) {
-                var registry = new CustomMusicSources(root.resolve("online"));
+                var registry = registry(root.resolve("online"));
                 var imported = registry.importScript(args[0]);
                 check(!imported.initialized() && registry.activeId() == null && registry.list().equals(List.of(imported)),
                         "online script imported without executing it");
@@ -40,10 +41,10 @@ public final class CustomMusicSourcesSmoke {
                 check(registry.list().size() == 1, "online duplicate rejected");
                 System.out.println("Online script download, pending registry entry and duplicate detection passed");
             } else if (args.length == 1) {
-                var registry = new CustomMusicSources(root.resolve("sources"));
+                var registry = registry(root.resolve("sources"));
                 var source = registry.importScript(Path.of(args[0]));
                 registry.setActive(source.id());
-                var reopened = new CustomMusicSources(root.resolve("sources"));
+                var reopened = registry(root.resolve("sources"));
                 check(reopened.list().getFirst().initialized() && source.id().equals(reopened.activeId()),
                         "test script import and active selection survive reload");
                 System.out.printf("External script: %d platform(s); script search=%s, host search=%s%n",
@@ -84,6 +85,8 @@ public final class CustomMusicSourcesSmoke {
             }
             System.out.println("Custom music sources smoke passed");
         } finally {
+            registries.forEach(CustomMusicSources::close);
+            registries.clear();
             try (var paths = Files.walk(root)) {
                 for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
             }
@@ -91,9 +94,9 @@ public final class CustomMusicSourcesSmoke {
     }
 
     private static void checkPlaybackFallback(Path root) throws Exception {
-        var registry = new CustomMusicSources(root.resolve("fallback"));
+        var registry = registry(root.resolve("fallback"));
         var source = registry.importScript(source(root, "fallback", """
-                lx.on('request', ({source, info}) => {
+                lx.on('request', async ({source, info}) => {
                     if (info.type !== (source === 'kg' ? '320k' : '128k')) throw new Error('unexpected quality');
                     if (source === 'kg' && info.musicInfo._types['320k'].hash !== 'hq') throw new Error('missing hash');
                     return 'https://1.1.1.1/' + source + '/' + info.musicInfo.songmid;
@@ -161,9 +164,9 @@ public final class CustomMusicSourcesSmoke {
         var pool = ForkJoinPool.commonPool();
         var occupied = new CountDownLatch(pool.getParallelism());
         var release = new CountDownLatch(1);
-        var registry = new CustomMusicSources(root.resolve("common-pool-regression"));
+        var registry = registry(root.resolve("common-pool-regression"));
         Path script = source(root, "common-pool-regression",
-                "lx.on('request', () => '" + TRACK_URL + "');\n" + INIT);
+                "lx.on('request', async () => '" + TRACK_URL + "');\n" + INIT);
         var importTask = new FutureTask<>(() -> registry.importScript(script));
         Thread importer = null;
         try {
@@ -188,7 +191,7 @@ public final class CustomMusicSourcesSmoke {
     }
 
     private static void checkGuestTimers(Path root) throws Exception {
-        var registry = new CustomMusicSources(root.resolve("timers"));
+        var registry = registry(root.resolve("timers"));
         var file = source(root, "timer-source", """
                 const cancelled = setTimeout(() => { throw new Error('cancelled callback ran'); }, 0);
                 clearInterval(cancelled);
@@ -250,9 +253,9 @@ public final class CustomMusicSourcesSmoke {
     }
 
     private static void checkSearchRowIsolation(Path root) throws Exception {
-        var registry = new CustomMusicSources(root.resolve("search-isolation"));
+        var registry = registry(root.resolve("search-isolation"));
         var source = registry.importScript(source(root, "mixed-search", """
-                lx.on('request', () => 'https://1.1.1.1/test.mp3');
+                lx.on('request', async () => 'https://1.1.1.1/test.mp3');
                 const oversized = {platform: 'wy', musicInfo: {name: 'Oversized', description: 'x'.repeat(8192)}};
                 lx.on('search', ({query}) => {
                     if (query === 'empty') return [];
@@ -277,7 +280,7 @@ public final class CustomMusicSourcesSmoke {
 
     private static void checkSources(Path root) throws Exception {
         Path directory = root.resolve("library");
-        var registry = new CustomMusicSources(directory);
+        var registry = registry(directory);
         check(registry.list().isEmpty() && registry.activeId() == null, "no load hook needed");
         Path file = source(root, "demo", """
                 /**
@@ -290,7 +293,7 @@ public final class CustomMusicSourcesSmoke {
                             || info.musicInfo.meta[0].enabled !== true) throw new Error('bad action');
                     return Promise.resolve('%s');
                 });
-                on(EVENT_NAMES.search, ({query}) => Promise.resolve(query === 'simple' ? [
+                on('search', ({query}) => Promise.resolve(query === 'simple' ? [
                     {platform: 'wy', title: 'Test Track', musicInfo: {songmid: '42', meta: [{enabled: true}]}}
                 ] : []));
                 """.formatted(TRACK_URL) + INIT);
@@ -300,12 +303,12 @@ public final class CustomMusicSourcesSmoke {
         check(registry.list().equals(List.of(imported)), "duplicate rejected and pending entry survives reload");
         check(registry.activeId() == null, "import does not activate");
         registry.setActive(imported.id());
-        var loaded = new CustomMusicSources(directory);
+        var loaded = registry(directory);
         check(loaded.list().getFirst().searchable(), "activation persists runtime capabilities");
         check(imported.id().equals(loaded.activeId()) && loaded.platforms().equals(List.of("wy")), "persisted active/capability");
         var track = loaded.search(" simple ").getFirst();
         check(track.kind() == TrackSource.Kind.SOURCE && track.title().equals("Test Track"), "search payload");
-        var basic = loaded.importScript(source(root, "basic", "lx.on('request', () => '" + TRACK_URL + "');\n" + INIT));
+        var basic = loaded.importScript(source(root, "basic", "lx.on('request', async () => '" + TRACK_URL + "');\n" + INIT));
         check(!basic.searchable(), "LX-compatible resolution-only source");
         loaded.setActive(basic.id());
         expectIo(() -> loaded.search("simple"));
@@ -322,7 +325,7 @@ public final class CustomMusicSourcesSmoke {
         check(loaded.resolve(depthBoundary.value()).toString().equals(TRACK_URL), "accepted depth boundary resolves");
         expectIo(() -> loaded.importTrack("wy", "{\"extra\":" + "[".repeat(15) + "0" + "]".repeat(15) + "}", null));
         loaded.setActive(null);
-        var afterDeactivation = new CustomMusicSources(directory);
+        var afterDeactivation = registry(directory);
         check(afterDeactivation.activeId() == null, "deactivation clears active selection on disk");
         expectIo(() -> afterDeactivation.resolve(manual.value()));
         expectIo(() -> afterDeactivation.play(manual.value(), uri -> { throw new AssertionError("disabled source reached playback"); }));
@@ -355,7 +358,7 @@ public final class CustomMusicSourcesSmoke {
         check(loaded.resolve(restrictedTrack.value()).toString().equals(TRACK_URL), "callback, cancellation and private-host restriction");
         Files.writeString(directory.resolve(restricted.id() + ".js"), "throw new Error('modified')");
         expectIo(() -> loaded.resolve(restrictedTrack.value()));
-        var blocked = loaded.importScript(source(root, "blocked", "lx.on('request', () => 'http://[::1]/track');\n" + INIT));
+        var blocked = loaded.importScript(source(root, "blocked", "lx.on('request', async () => 'http://[::1]/track');\n" + INIT));
         loaded.setActive(blocked.id());
         expectIo(() -> loaded.resolve(loaded.importTrack("wy", "{}", null).value()));
         var pending = loaded.importScript(source(root, "pending", "lx.on('request', () => new Promise(() => {}));\n" + INIT));
@@ -372,9 +375,9 @@ public final class CustomMusicSourcesSmoke {
                 """.formatted(TRACK_URL) + INIT));
         loaded.setActive(async.id());
         check(loaded.resolve(loaded.importTrack("wy", "{}", null).value()).toString().equals(TRACK_URL), "native async/await and console");
-        expectScriptError(CustomMusicSources.ScriptException.Kind.SYNTAX, 1,
+        expectScriptError(CustomMusicSources.ScriptException.Kind.SYNTAX, 2,
                 () -> enable(loaded, source(root, "invalid-syntax", "const fn = ;")));
-        expectScriptError(CustomMusicSources.ScriptException.Kind.EXECUTION, 2,
+        expectScriptError(CustomMusicSources.ScriptException.Kind.EXECUTION, 3,
                 () -> enable(loaded, source(root, "private-source", "\nthrow new Error('do-not-leak-this');")));
         expectScriptError(CustomMusicSources.ScriptException.Kind.INITIALIZATION, 0,
                 () -> enable(loaded, source(root, "not-initialized", "console.log('not logged');")));
@@ -405,8 +408,16 @@ public final class CustomMusicSourcesSmoke {
         }
     }
 
+    private static final java.util.List<CustomMusicSources> registries = new java.util.ArrayList<>();
+
+    private static CustomMusicSources registry(Path path) {
+        var registry = new CustomMusicSources(path);
+        registries.add(registry);
+        return registry;
+    }
+
     private static Path source(Path root, String name, String script) throws IOException {
-        return Files.writeString(root.resolve(name + ".js"), script);
+        return Files.writeString(root.resolve(name + ".js"), script.startsWith("/*") ? script : "/* @name " + name + " */\n" + script);
     }
 
     private static void check(boolean ok, String detail) { if (!ok) throw new AssertionError(detail); }

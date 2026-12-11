@@ -126,6 +126,9 @@ final class MusicScreen extends StudioWindow {
     private int x, y, bodyX, bodyWidth, searchY, rowY, pagerY, playerY, offset;
     private StudioButton previous, next, stop, pause, cancelClear;
     private final MusicQueuePanel queuePanel;
+    private final MusicLocalPlaylistPanel playlistsPanel;
+    private boolean showingLocalPlaylists;
+    private AbstractWidget listSwitch;
     private MusicVolumeSlider volume;
     private MusicSeekBar seekBar;
 
@@ -133,6 +136,8 @@ final class MusicScreen extends StudioWindow {
         super(tr("emotecraft_music.studio.screen"));
         this.music = music;
         queuePanel = new MusicQueuePanel(music, this::tooltip);
+        playlistsPanel = new MusicLocalPlaylistPanel(music, this, this::rebuildWidgets,
+                this::addRenderableWidget, this::tooltip, this::setInitialFocus, null, null, this::showLoadedQueue);
     }
 
     @Override
@@ -284,7 +289,8 @@ final class MusicScreen extends StudioWindow {
             }
         } else if (tab == Tab.QUEUE) {
             submit = null;
-            queuePanel.mount(bodyX, bodyWidth, searchY, rowY, y + layout.listBottom(), rowStride, this::addRenderableWidget);
+            if (showingLocalPlaylists) playlistsPanel.mount(bodyX, bodyWidth, searchY, rowY, y + layout.listBottom(), rowStride);
+            else queuePanel.mount(bodyX, bodyWidth, searchY, rowY, y + layout.listBottom(), rowStride, this::addRenderableWidget);
         } else {
             submit = button(right - actionWidth, searchY, actionWidth, CONTROL_HEIGHT, tab.action,
                     tab == Tab.HISTORY ? Kind.OUTLINE : Kind.PRIMARY, this::submit);
@@ -340,6 +346,17 @@ final class MusicScreen extends StudioWindow {
                 : y + centeredTop(HEADER_CENTER_Y, CONTROL_HEIGHT);
         tools = addRenderableWidget(new StudioActionButton(toolsX, toolsY, toolsWidth,
                 tr("emotecraft_music.actions.tools"), false, ignored -> openActions(null)));
+        listSwitch = null;
+        if (tab == Tab.QUEUE) {
+            int switchWidth = Math.min(108, bodyWidth / 2);
+            int switchX = (layout.compactHeight() ? toolsX - GAP : right) - switchWidth;
+            int switchY = layout.compactHeight() ? toolsY
+                    : y + centeredTop(layout.headingY() + 5, CONTROL_HEIGHT);
+            var switchLabel = MusicLocalPlaylistPanel.label(showingLocalPlaylists ? "queue" : "title");
+            listSwitch = button(switchX, switchY, switchWidth, CONTROL_HEIGHT, switchLabel,
+                    Kind.OUTLINE, () -> showListView(!showingLocalPlaylists));
+            tooltip(listSwitch, switchLabel);
+        }
         int pagerRight = layout.compactHeight() ? toolsX - 5 : right;
         int pagerButtonWidth = layout.compactHeight() ? CONTROL_HEIGHT : 24;
         previous = button(pagerRight - 2 * pagerButtonWidth - 4, pagerY, pagerButtonWidth, CONTROL_HEIGHT,
@@ -448,10 +465,27 @@ final class MusicScreen extends StudioWindow {
         return addRenderableWidget(new StudioButton(x, y, w, h, text, kind, action));
     }
 
+    private void showListView(boolean playlists) {
+        if (queuePanel.cancelDrag()) setDragging(false);
+        showingLocalPlaylists = playlists;
+        rebuildWidgets();
+        if (minecraft.getLastInputType().isKeyboard()) setInitialFocus(listSwitch);
+    }
+
+    private void showLoadedQueue() {
+        showListView(false);
+        report(MusicLocalPlaylistPanel.label("loaded"), false);
+    }
+
     void showQueue(Minecraft client) {
         if (client.gui.screen() == this) {
-            switchTab(Tab.QUEUE);
+            if (tab == Tab.QUEUE && showingLocalPlaylists) showListView(false);
+            else {
+                showingLocalPlaylists = false;
+                switchTab(Tab.QUEUE);
+            }
         } else {
+            showingLocalPlaylists = false;
             selectTab(Tab.QUEUE);
             client.gui.setScreen(this);
         }
@@ -759,7 +793,10 @@ final class MusicScreen extends StudioWindow {
         previous.visible = next.visible = last > 0 || remotePrevious || remoteNext;
         previous.active = offset > 0 || remotePrevious;
         next.active = offset < last || remoteNext;
-        if (tab == Tab.QUEUE) queuePanel.tick();
+        if (tab == Tab.QUEUE) {
+            if (showingLocalPlaylists) playlistsPanel.tick();
+            else queuePanel.tick();
+        }
         if (clearFilter != null) clearFilter.visible = !query.isEmpty();
         if (addTrack != null) addTrack.active = !loadingSources;
         if (importPlaylist != null) importPlaylist.active = !loadingSources;
@@ -843,7 +880,7 @@ final class MusicScreen extends StudioWindow {
     }
 
     private void updateTransport() {
-        boolean busy = music.busy();
+        boolean busy = music.preparing() != null;
         var playback = music.playback(minecraft);
         pause.visible = !busy && playing != null;
         pause.active = pause.visible && playback != null && playback.position() >= 0;
@@ -1009,7 +1046,8 @@ final class MusicScreen extends StudioWindow {
             submit();
             return true;
         }
-        if (tab == Tab.QUEUE && event.isEscape() && queuePanel.cancelDrag()) {
+        if (tab == Tab.QUEUE && event.isEscape() && showingLocalPlaylists && playlistsPanel.back()) return true;
+        if (tab == Tab.QUEUE && event.isEscape() && !showingLocalPlaylists && queuePanel.cancelDrag()) {
             setDragging(false);
             return true;
         }
@@ -1034,7 +1072,8 @@ final class MusicScreen extends StudioWindow {
             if (scrollY != 0) suggestionViewport.scroll(scrollY < 0 ? 1 : -1);
             return true;
         }
-        if (tab == Tab.QUEUE && queuePanel.scroll(mx, my, scrollY)) return true;
+        if (tab == Tab.QUEUE && (showingLocalPlaylists ? playlistsPanel.scroll(mx, my, scrollY)
+                : queuePanel.scroll(mx, my, scrollY))) return true;
         if (scrollY != 0 && mx >= bodyX && mx < bodyX + bodyWidth && my >= rowY && my < trackViewportBottom() && next.visible) {
             scroll(scrollY < 0 ? 1 : -1);
             return true;
@@ -1068,7 +1107,8 @@ final class MusicScreen extends StudioWindow {
             StudioSkin.window(g, x, y, w, layout.height());
             sprite(g, "group", bodyX - 2, navigation.getFirst().getY() - 2, bodyWidth + 4, CONTROL_HEIGHT + 4);
             int titleX = left + logoSize + GAP;
-            int titleEnd = next.visible && layout.compactHeight() ? previous.getX() : tools.getX();
+            int titleEnd = listSwitch != null && layout.compactHeight() ? listSwitch.getX()
+                    : next.visible && layout.compactHeight() ? previous.getX() : tools.getX();
             text(g, layout.compactHeight() ? pageTitle() : tr("emotecraft_music.studio.title"), titleX, headerCenter,
                     ON_SURFACE, titleEnd - titleX - GAP, StudioNanoVG.SECTION);
         }
@@ -1084,14 +1124,18 @@ final class MusicScreen extends StudioWindow {
         if (!layout.compactHeight()) {
             int headingCenter = y + layout.headingY() + 5;
             text(g, pageTitle(), bodyX, headingCenter, ON_SURFACE,
-                    neteaseHeaderActions ? neteaseAccount.getX() - bodyX - GAP : bodyWidth, StudioNanoVG.TITLE);
+                    listSwitch != null ? listSwitch.getX() - bodyX - GAP
+                            : neteaseHeaderActions ? neteaseAccount.getX() - bodyX - GAP : bodyWidth, StudioNanoVG.TITLE);
         }
         float windowOpacity = StudioSkin.alpha();
         float tabOpacity = StudioMotion.reduced() ? 1 : .40f + .60f * StudioMotion.ease(StudioMotion.elapsed(tabChanged, 215_000_000L));
         StudioSkin.opacity(windowOpacity * tabOpacity);
         if (tab == Tab.QUEUE) {
-            queuePanel.extractToolbar(g);
-            if (queuePanel.empty()) emptyMessage(g, tr("emotecraft_music.queue.empty"), MUTED);
+            if (showingLocalPlaylists) playlistsPanel.extractStatus(g);
+            else {
+                queuePanel.extractToolbar(g);
+                if (queuePanel.empty()) emptyMessage(g, tr("emotecraft_music.queue.empty"), MUTED);
+            }
         } else {
             positionTrackRows();
             extractTrackPage(g, right);
@@ -1268,6 +1312,7 @@ final class MusicScreen extends StudioWindow {
     }
 
     private Component pageTitle() {
+        if (tab == Tab.QUEUE && showingLocalPlaylists) return playlistsPanel.title();
         return tab == Tab.SOURCE && activeSource() != null ? sourceLabel() : tab.title;
     }
 
@@ -1415,7 +1460,7 @@ final class MusicScreen extends StudioWindow {
         }
         int badgeX = playerLeft + (layout.rail() ? 4 : 0);
         int textX = badgeX + BADGE_SIZE + 6;
-        boolean busy = music.busy();
+        boolean busy = music.preparing() != null;
         var playback = music.playback(minecraft);
         boolean paused = playback != null && playback.paused();
         if (!music.hud().drawCover(g, playing, badgeX, centeredTop(center, BADGE_SIZE), BADGE_SIZE)) {

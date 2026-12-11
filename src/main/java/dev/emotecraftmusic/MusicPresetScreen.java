@@ -39,6 +39,7 @@ final class MusicPresetScreen extends StudioListPanel {
     private boolean onlinePending, storageAvailable, confirmDelete;
     private Component status = Component.empty();
     private boolean error;
+    private boolean showsCancel;
     private Button up, down, play, onlineSearch;
     private StudioInputFont inputFont;
 
@@ -320,8 +321,12 @@ final class MusicPresetScreen extends StudioListPanel {
     }
 
     private void play() {
-        MusicPreset preset = preset();
-        if (preset != null) music.startPreset(minecraft, preset, this::report);
+        if (showsCancel) {
+            music.cancelLoading(minecraft, this::report);
+        } else if (!music.busy()) {
+            MusicPreset preset = preset();
+            if (preset != null) music.startPreset(minecraft, preset, this::report);
+        }
         tickWindow();
     }
 
@@ -331,7 +336,10 @@ final class MusicPresetScreen extends StudioListPanel {
     }
 
     @Override protected void tickWindow() {
-        if (play != null) play.active = !music.busy();
+        if (play != null) {
+            showsCancel = music.busy();
+            play.setMessage(showsCancel ? tr("emotecraft_music.studio.cancel") : label("play"));
+        }
         if (onlineSearch != null) onlineSearch.active = !query.isBlank() && !loading();
     }
 
