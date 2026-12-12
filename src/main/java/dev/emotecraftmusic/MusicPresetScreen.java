@@ -321,7 +321,7 @@ final class MusicPresetScreen extends StudioListPanel {
     }
 
     private void play() {
-        if (showsCancel) {
+        if (music.loadingMusic()) {
             music.cancelLoading(minecraft, this::report);
         } else if (!music.busy()) {
             MusicPreset preset = preset();
@@ -337,7 +337,8 @@ final class MusicPresetScreen extends StudioListPanel {
 
     @Override protected void tickWindow() {
         if (play != null) {
-            showsCancel = music.busy();
+            showsCancel = music.loadingMusic();
+            play.active = showsCancel || !music.busy();
             play.setMessage(showsCancel ? tr("emotecraft_music.studio.cancel") : label("play"));
         }
         if (onlineSearch != null) onlineSearch.active = !query.isBlank() && !loading();

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.UnaryOperator;
 
 /** Named local lists, edited on the client thread. Track positions preserve duplicate occurrences. */
@@ -69,12 +70,14 @@ final class LocalPlaylists {
 
     private static String nameKey(String name) { return name.toLowerCase(Locale.ROOT); }
 
-    UUID create(String name, List<TrackSource> tracks) {
+    UUID create(String name, List<TrackSource> tracks) { return create(name, tracks, null); }
+
+    UUID create(String name, List<TrackSource> tracks, CompletableFuture<Boolean> result) {
         var playlist = new Playlist(UUID.randomUUID(), name, tracks);
         if (nameTaken(playlist.name(), null)) throw new IllegalArgumentException("Duplicate playlist name");
         var updated = new ArrayList<>(entries);
         updated.add(playlist);
-        publish(updated);
+        publish(updated, result);
         return playlist.id();
     }
 
@@ -91,12 +94,14 @@ final class LocalPlaylists {
         return true;
     }
 
-    boolean append(UUID id, TrackSource track) {
+    boolean append(UUID id, TrackSource track) { return append(id, track, null); }
+
+    boolean append(UUID id, TrackSource track, CompletableFuture<Boolean> result) {
         return edit(id, playlist -> {
             var updated = new ArrayList<>(playlist.tracks());
             updated.add(Objects.requireNonNull(track));
             return playlist.withTracks(updated);
-        });
+        }, result);
     }
 
     boolean remove(UUID id, int index) {
@@ -118,20 +123,24 @@ final class LocalPlaylists {
         });
     }
 
-    private boolean edit(UUID id, UnaryOperator<Playlist> change) {
+    private boolean edit(UUID id, UnaryOperator<Playlist> change) { return edit(id, change, null); }
+
+    private boolean edit(UUID id, UnaryOperator<Playlist> change, CompletableFuture<Boolean> result) {
         var existing = find(id);
         if (existing == null) return false;
         var updatedPlaylist = change.apply(existing);
         if (!updatedPlaylist.equals(existing)) {
             var updated = new ArrayList<>(entries);
             updated.set(entries.indexOf(existing), updatedPlaylist);
-            publish(updated);
+            publish(updated, result);
         }
         return true;
     }
 
-    private void publish(List<Playlist> updated) {
+    private void publish(List<Playlist> updated) { publish(updated, null); }
+
+    private void publish(List<Playlist> updated, CompletableFuture<Boolean> result) {
         entries = List.copyOf(updated);
-        file.save(entries);
+        file.save(entries, result);
     }
 }

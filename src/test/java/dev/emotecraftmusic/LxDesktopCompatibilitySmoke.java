@@ -8,7 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +19,7 @@ final class LxDesktopCompatibilitySmoke {
 
     static void run(Path root) throws Exception {
         verifyWorker(root);
+        verifyReplyAndTimerIsolation(root);
         verifyImmediateInitialization(root);
         verifyLocalSource(root);
     }
@@ -43,7 +44,7 @@ final class LxDesktopCompatibilitySmoke {
                 const get = (suffix, options) => new Promise((resolve, reject) => {
                     request('https://example.invalid/' + suffix, options, (err, resp, body) => {
                         if (err) return reject(err);
-                        if (resp.raw.toString('hex') !== '0001ff80' || resp.raw[2] !== 255 || body !== 'fixture')
+                        if (resp.raw.toString('hex') !== '0001ff80' || resp.raw[2] !== 255 || body.length !== 4)
                             return reject(Error('response bytes'));
                         resolve(resp.raw);
                     });
@@ -77,16 +78,48 @@ final class LxDesktopCompatibilitySmoke {
                     }
                     parallel.countDown();
                     check(parallel.await(2, TimeUnit.SECONDS), "requests overlap during initialization");
-                    var response = new JsonObject();
-                    response.addProperty("body", "fixture");
-                    response.addProperty("raw", Base64.getEncoder().encodeToString(bytes));
-                    return response;
+                    return LxScriptRuntime.encodeHttpReply(200, Map.of(), bytes);
                 }, alerts::add)) {
             check(worker.initialization().getAsJsonObject().getAsJsonObject("sources").has("kw"), "HTTP initialization");
             var action = new LxScriptRuntime.Action("request", new JsonObject());
             check(worker.invoke(action).getAsString().endsWith("/1") && worker.invoke(action).getAsString().endsWith("/2"),
                     "actions reuse a script context");
             check(alerts.equals(List.of(new LxScriptRuntime.UpdateAlert("fixture update", "https://example.invalid/update"))), "alert validation");
+        }
+    }
+
+    private static void verifyReplyAndTimerIsolation(Path root) throws Exception {
+        var action = new LxScriptRuntime.Action("request", new JsonObject());
+        try (var worker = LxScriptRuntime.open(new RuntimeSetup(root.resolve("runtime")), """
+                let call = 0;
+                lx.on('request', async () => {
+                    if (call++ === 0) {
+                        setInterval(() => { throw Error('timer from previous operation'); }, 5);
+                        return 'first';
+                    }
+                    const get = path => new Promise((resolve, reject) => {
+                        lx.request('https://example.invalid/' + path, {}, (err, reply, body) => {
+                            if (err) reject(err);
+                            else resolve({reply, body});
+                        });
+                    });
+                    const {reply, body} = await get('binary');
+                    if (reply.raw.length !== 512 * 1024 || reply.raw.at(-1) !== 0 || body.length !== reply.raw.length)
+                        throw Error('truncated binary reply');
+                    const json = await get('json');
+                    if (json.body.value !== 42 || json.reply.body !== json.body) throw Error('JSON reply');
+                    return 'second';
+                });
+                lx.send('inited', {sources:{kw:{type:'music', actions:['musicUrl'], qualitys:['128k']}}});
+                """, new JsonObject(), (url, options, deadline) -> {
+                    if (url.endsWith("/binary")) {
+                        Thread.sleep(100);
+                        return LxScriptRuntime.encodeHttpReply(200, Map.of(), new byte[512 * 1024]);
+                    }
+                    return LxScriptRuntime.encodeHttpReply(200, Map.of(), "{\"value\":42}".getBytes(StandardCharsets.UTF_8));
+                }, null)) {
+            check(worker.invoke(action).getAsString().equals("first"), "first request completes with a pending timer");
+            check(worker.invoke(action).getAsString().equals("second"), "old timer is gone and 512 KiB binary reply survives");
         }
     }
 

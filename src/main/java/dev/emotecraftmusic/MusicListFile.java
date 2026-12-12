@@ -11,7 +11,9 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -28,7 +30,9 @@ final class MusicListFile<T> {
     private final Path path;
     private final TypeToken<List<T>> type;
     private final ExecutorService writer;
-    private List<T> pending;
+    private record Write<T>(List<T> snapshot, CompletableFuture<Boolean> result) {}
+
+    private final ArrayDeque<Write<T>> pending = new ArrayDeque<>();
     private boolean writing;
     private boolean closed;
     private boolean readFailed;
@@ -64,9 +68,16 @@ final class MusicListFile<T> {
     boolean readFailed() { return readFailed; }
     boolean writeFailed() { return writeFailure != null; }
 
-    synchronized void save(List<T> snapshot) {
-        if (closed || readFailed) return;
-        pending = List.copyOf(snapshot);
+    void save(List<T> snapshot) { save(snapshot, null); }
+
+    synchronized void save(List<T> snapshot, CompletableFuture<Boolean> result) {
+        if (closed || readFailed) {
+            if (result != null) result.complete(false);
+            return;
+        }
+        // Keep the exact snapshot when a caller is waiting for its write result.
+        if (!pending.isEmpty() && pending.getLast().result() == null) pending.removeLast();
+        pending.addLast(new Write<>(List.copyOf(snapshot), result));
         if (!writing) {
             writing = true;
             writer.execute(this::drain);
@@ -75,22 +86,24 @@ final class MusicListFile<T> {
 
     private void drain() {
         while (true) {
-            List<T> snapshot;
+            Write<T> request;
             synchronized (this) {
-                snapshot = pending;
-                pending = null;
-                if (snapshot == null) {
+                request = pending.pollFirst();
+                if (request == null) {
                     writing = false;
                     return;
                 }
             }
+            boolean saved = false;
             try {
-                write(snapshot);
+                write(request.snapshot());
+                saved = true;
                 writeFailure = null;
             } catch (IOException | RuntimeException e) {
                 writeFailure = new IOException("Could not save " + path, e);
                 LOG.warn("Could not save {}", path, e);
             }
+            if (request.result() != null) request.result().complete(saved);
         }
     }
 

@@ -20,8 +20,32 @@ import java.util.UUID;
 public final class SstvSmoke {
     private static final int[] COLORS = {0xff151515, 0xfff2f2f2, 0xffe23422, 0xff289e45, 0xff2751dc, 0xffe3ae32};
 
+    private static void validateSendClock() {
+        final int playable = 48_000;
+        var stopped = new SstvTransfer.SendClock();
+        require(stopped.tick(true, true, false, false, 24_000, playable) == SstvTransfer.Phase.SENDING,
+                "An active SSTV send keeps the playback slot");
+        require(stopped.tick(true, false, false, false, 24_000, playable) == SstvTransfer.Phase.INTERRUPTED,
+                "A stopped emote must free the playback slot even if its animation is still cached");
+
+        var stalled = new SstvTransfer.SendClock();
+        for (int tick = 0; tick < 200; tick++) {
+            require(stalled.tick(true, true, true, false, 24_000, playable) == SstvTransfer.Phase.SENDING,
+                    "Pausing the client must not interrupt transmission");
+        }
+        SstvTransfer.Phase phase = SstvTransfer.Phase.SENDING;
+        for (int tick = 0; tick < 120 && phase == SstvTransfer.Phase.SENDING; tick++) {
+            phase = stalled.tick(true, true, false, true, 24_000, playable);
+        }
+        require(phase == SstvTransfer.Phase.INTERRUPTED, "A stalled emote clock must free the playback slot");
+        require(new SstvTransfer.SendClock().tick(true, true, false, false, playable, playable)
+                == SstvTransfer.Phase.COMPLETE, "Reaching the last sample completes the send");
+    }
+
     public static void main(String[] args) throws Exception {
+        validateSendClock();
         checkHudHold();
+        checkHistory();
         checkDigital(args);
         checkDigitalPhoto(args);
         var wave = Files.createTempFile("sstv-smoke", ".wav");
@@ -145,6 +169,37 @@ public final class SstvSmoke {
         System.out.println("SSTV direct image URL download and validation passed");
     }
 
+    private static void checkProgressiveImage(short[] pcm, SstvDigitalImage.Result expected) throws Exception {
+        class Receiver implements SstvOfdm.StripListener {
+            SstvDigitalImage.ProgressiveImage progress;
+            SstvTransfer.Reception reception;
+            int strips;
+
+            @Override public void decoded(SstvOfdm.StripLayout layout, int index, byte[] bytes) {
+                require(index == strips++, "OFDM reports verified strips in wire order");
+                if (progress == null) {
+                    progress = new SstvDigitalImage.ProgressiveImage(layout);
+                    reception = SstvTransfer.beginReception(1, "Remote",
+                            new SstvTransfer.DetectedImage(null, progress.result()), false);
+                }
+                progress.accept(index, SstvDigitalImage.readStrip(bytes));
+                var result = progress.result();
+                if (index == 0) {
+                    var waiting = SstvTransfer.advanceDigitalReception(reception, result, layout.endSamples()[0] - 1L, false, false);
+                    require(waiting.lines() == 0, "Decoded strips still respect the playback clock");
+                }
+                reception = SstvTransfer.advanceDigitalReception(reception, result, expected.endSample(), false, progress.finished());
+                if (index == 0) require(!reception.complete() && !reception.interrupted()
+                                && reception.lines() == expected.stripRows()[0],
+                        "When playback is ahead, the first strip displays before later strips are decoded");
+            }
+        }
+        var receiver = new Receiver();
+        require(SstvOfdm.decode(pcm, receiver) != null && receiver.reception.complete()
+                        && Arrays.equals(receiver.reception.argb(), expected.image().argb()),
+                "Progressive reception reaches the same verified image as batch decoding");
+    }
+
     private static void checkDigital(String[] args) throws Exception {
         Path wave = Files.createTempFile("ofdm-smoke", ".wav"), opus = Files.createTempFile("ofdm-smoke", ".opus");
         try {
@@ -228,6 +283,7 @@ public final class SstvSmoke {
             require(detected != null && detected.robot() == null && detected.digital() != null,
                     "Shared receiver selects OFDM for a digital image");
             var digital = detected.digital();
+            checkProgressiveImage(pcm, digital);
             var preview = digital.image();
             require(digital.complete(), "Shared receiver recovers every OFDM strip");
             require(preview.width() == 2048 && preview.height() == 1024, "Compressible photo keeps its 2048 px edge");
@@ -283,6 +339,46 @@ public final class SstvSmoke {
         require(hold.showing(8 * second - 1) && !hold.showing(8 * second), "Stop also shortens an already completed transfer");
         hold.update(4, false, 8 * second);
         require(hold.showing(12 * second), "A new transfer gets its own hold");
+    }
+
+    private static void checkHistory() throws IOException {
+        var history = new SstvHistory();
+        var directory = Files.createTempDirectory("sstv-history-smoke");
+        Path saved = null;
+        try {
+            require(SstvHistory.saved(directory.resolve("missing")).isEmpty(), "No exports on first use");
+            int[] pixel = {0xff123456};
+            var complete = new SstvTransfer.Reception(1, "Remote", pixel, 1, true, false, 1, 1, 1, true, false);
+            history.remember(new SstvTransfer.Reception(2, "Partial", pixel, 0, false, true, 1, 1, 0, true, false));
+            history.remember(new SstvTransfer.Reception(3, "Local", pixel, 1, true, false, 1, 1, 1, true, true));
+            history.remember(complete);
+            history.remember(complete);
+            require(history.cached().size() == 1 && history.contains(1), "Only completed remote receptions are cached once");
+            require(SstvHistory.saved(directory).isEmpty(), "Caching does not create a PNG");
+            saved = SstvTransfer.saveReceived(directory, complete);
+            history.discard(complete.id());
+            for (int id = 10; id < 80; id++) {
+                history.remember(new SstvTransfer.Reception(id, "Remote", pixel, 1, true, false, 1, 1, 1, true, false));
+            }
+            require(history.cached().size() == 64 && history.cached().getFirst().reception().id() == 79
+                    && !history.contains(10), "Cache keeps the newest receptions within its limit");
+            history.clear();
+            var exports = SstvHistory.saved(directory);
+            require(history.cached().isEmpty() && exports.size() == 1 && saved.equals(exports.getFirst().file()),
+                    "Clearing cache preserves exported history");
+            require(SstvTransfer.readSaved(saved).getRGB(0, 0) == pixel[0], "Saved history opens the original PNG");
+            Path other = SstvTransfer.saveReceived(directory, complete);
+            try {
+                SstvHistory.deleteExport(directory, saved);
+                require(!Files.exists(saved) && Files.exists(other) && SstvHistory.saved(directory).size() == 1,
+                        "Deleting a saved entry removes only its selected PNG");
+            } finally {
+                Files.deleteIfExists(other);
+            }
+        } finally {
+            if (saved != null) Files.deleteIfExists(saved);
+            Files.deleteIfExists(directory);
+        }
     }
 
     private static void checkPng(SstvRobot36.Image decoded) throws Exception {

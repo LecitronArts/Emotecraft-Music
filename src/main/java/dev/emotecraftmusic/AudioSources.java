@@ -133,10 +133,12 @@ final class AudioSources {
         };
     }
 
-    Animation synthesizeChat(String message, Consumer<Component> progress) throws IOException, InterruptedException {
+    /** Returns null if the voice produced no audible speech. */
+    Animation synthesizeChat(ChatSpeechSettings settings, String message, Consumer<Component> progress)
+            throws IOException, InterruptedException {
         Path wave = Files.createTempFile("emusic-speech-", ".wav");
         try {
-            ChatSpeech.render(message, wave);
+            if (!ChatSpeechService.DEFAULT.render(settings, message, wave)) return null;
             return prepareAudio(wave, null, progress).animation();
         } finally {
             Files.deleteIfExists(wave);

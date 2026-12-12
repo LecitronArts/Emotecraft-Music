@@ -12,9 +12,10 @@ final class PlaylistPickerScreen extends StudioListPanel {
         super(parent, music, MusicLocalPlaylistPanel.label("add_to"));
         this.track = track;
         panel = new MusicLocalPlaylistPanel(music, this, this::rebuildWidgets, this::addRenderableWidget, this::tooltip, this::setInitialFocus,
-                track, () -> {
+                track, success -> {
             var store = music.localPlaylists();
-            parent.report(MusicLocalPlaylistPanel.label(store.readFailed() ? "restore_failed" : "added"), store.readFailed());
+            String result = success ? "added" : store.readFailed() ? "restore_failed" : "save_failed";
+            parent.report(MusicLocalPlaylistPanel.label(result), !success);
             onClose();
         }, null);
     }

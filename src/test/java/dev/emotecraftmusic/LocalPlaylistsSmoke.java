@@ -21,11 +21,36 @@ public final class LocalPlaylistsSmoke {
         try {
             verifyPersistence(queuePath, playlistPath);
             verifyCorruption(queuePath, playlistPath);
+            verifySaveResults(directory);
             System.out.println("Queue persistence and local playlists smoke passed");
         } finally {
             Files.deleteIfExists(queuePath);
             Files.deleteIfExists(playlistPath);
             Files.deleteIfExists(directory);
+        }
+    }
+
+    private static void verifySaveResults(Path directory) throws Exception {
+        var path = directory.resolve("confirmed-playlists.json");
+        var playlists = new LocalPlaylists(path);
+        try {
+            var created = new java.util.concurrent.CompletableFuture<Boolean>();
+            var id = playlists.create("Confirmed", List.of(LOCAL), created);
+            check(created.get(5, java.util.concurrent.TimeUnit.SECONDS) && Files.isRegularFile(path),
+                    "playlist creation reports success after writing the file");
+            Files.delete(path);
+            Files.createDirectory(path); // Force replacement to fail on all supported systems.
+            var appended = new java.util.concurrent.CompletableFuture<Boolean>();
+            check(playlists.append(id, URL, appended), "append accepted in memory");
+            check(!appended.get(5, java.util.concurrent.TimeUnit.SECONDS) && playlists.writeFailed(),
+                    "append reports the failed write to its caller");
+            Files.delete(path);
+            var recovered = new java.util.concurrent.CompletableFuture<Boolean>();
+            check(playlists.append(id, SOURCE, recovered) && recovered.get(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "the next write can succeed after the filesystem recovers");
+        } finally {
+            try { playlists.shutdown(); }
+            finally { Files.deleteIfExists(path); }
         }
     }
 

@@ -225,6 +225,7 @@ const bootstrap = String.raw`
     finish() {
       inflight.clear();
       pending.length = 0;
+      timers.clear();
       outcome = undefined;
     },
     next(id) {
@@ -276,7 +277,12 @@ const bootstrap = String.raw`
       if (!item || item.cancelled) return;
       if (response.error) item.callback(Error(response.error), null, null);
       else {
-        if (typeof response.raw === 'string') response.raw = fromBase64(response.raw);
+        if (typeof response.raw === 'string') {
+          const text = call('toString', [response.raw, 'utf8', 0, response.bytes]);
+          response.raw = fromBase64(response.raw);
+          response.body = response.jsonBody ? parse(text) : text;
+          delete response.jsonBody;
+        }
         item.callback(null, response, response.body);
       }
     }
@@ -327,6 +333,10 @@ const bootstrap = String.raw`
         for (const id of active) send({ kind: 'cancel', id });
         run('__emusicHooks.finish()');
       };
+      const abort = code => {
+        finish();
+        return fail(code);
+      };
       for (;;) {
         const alert = run('__emusicHooks.takeAlert()');
         if (alert !== null) send(output(alert));
@@ -341,7 +351,7 @@ const bootstrap = String.raw`
           if (next.kind === 'cancel') {
             if (active.delete(next.id)) send(next);
           } else if (next.kind === 'request') {
-            if (++requests > 4) return fail('LIMIT');
+            if (++requests > 4) return abort('LIMIT');
             active.add(++nextRequest);
             send({ ...next, id: nextRequest });
           } else {
@@ -351,7 +361,7 @@ const bootstrap = String.raw`
           continue;
         }
         const delay = run('__emusicHooks.timerDelay()');
-        if (delay === null && !active.size) return fail(initializing ? 'INITIALIZATION' : 'EXECUTION');
+        if (delay === null && !active.size) return abort(initializing ? 'INITIALIZATION' : 'EXECUTION');
         const wake = new AbortController();
         let event;
         try {
@@ -360,11 +370,11 @@ const bootstrap = String.raw`
           ]);
         } finally { wake.abort(); }
         if (event === false) {
-          if (++timerSteps > 128) return fail('LIMIT');
+          if (++timerSteps > 128) return abort('LIMIT');
           run('__emusicHooks.fireTimer()');
         } else {
           await consume();
-          if (event === null) return fail('RUNTIME');
+          if (event === null) return abort('RUNTIME');
           if (!active.delete(event.id)) continue;
           run(`__emusicHooks.reply(${event.id}, JSON.parse(${JSON.stringify(JSON.stringify(event.response))}))`);
         }

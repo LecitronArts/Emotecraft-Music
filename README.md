@@ -4,7 +4,7 @@
 
 Emotecraft Music 是一个 Fabric 客户端 Mod，支持本地音频、音频直链、网易云音乐和洛雪自定义音源。界面跟随 Minecraft 的语言设置，支持简体中文和英文。
 
-[快速开始](#快速开始) · [功能一览](#功能一览) · [联机播放](#联机播放) · [从源码构建](#从源码构建) · [完整使用指南](docs/guide.md)
+[快速开始](#快速开始) · [功能一览](#功能一览) · [联机播放](#联机播放) · [从源码构建](#从源码构建) · [完整使用指南](docs/guide.md) · [更新日志](CHANGELOG.md)
 
 ## 快速开始
 
@@ -16,10 +16,8 @@ Emotecraft Music 是一个 Fabric 客户端 Mod，支持本地音频、音频直
 | Java | `25` 或更高 |
 | Fabric Loader | `0.19.5` 或更高 |
 | Fabric API | 适配 `26.3`（构建使用 `0.160.5+26.3`） |
-| Player Animation Library | `1.3.0+mc.26.x`（最低 `1.3.0`） |
-| Emotecraft | [`3.6.0-a.build.181`](https://modrinth.com/mod/emotecraft/version/jjfj4MtR)（Alpha） |
-
-上游 Emotecraft JAR 支持 Minecraft 26.1–26.4；本音乐 Mod 仍只支持 **Minecraft 26.3 + Fabric**。从 3.5 升级时，请同时替换旧版 Emotecraft 和 Player Animation Library，不要保留两份。
+| Player Animation Library | `1.2.9` 或更高 |
+| Emotecraft | [`3.5.0-b.build.179`](https://modrinth.com/mod/emotecraft/version/TYkuVa5C) |
 
 1. [从源码构建](#从源码构建)，将 `build/libs/` 中生成的 Mod JAR 放进实例的 `mods/` 目录。升级时先移走旧版 Emotecraft Music JAR。
 2. 进入世界，按 **`K`** 或输入 **`/emusic`** 打开音乐工作室。你可以在 Minecraft 的按键绑定页面修改快捷键。
@@ -34,8 +32,9 @@ Emotecraft Music 是一个 Fabric 客户端 Mod，支持本地音频、音频直
 | 自定义音源 | 导入可信的洛雪协议 `.js` 脚本，搜索并播放曲目；支持导入 `.lxmc` 歌单和兼容的 JSON 备份。不附带第三方脚本。 |
 | 播放队列、本地歌单与 HUD | 重启恢复队列，支持拖动排序和多种播放模式，可管理混合音源的本地歌单。播放器显示可用的封面、同步歌词和译词。 |
 | 音频片段与动作预设 | 本地音频可裁剪、预听和设置淡入淡出；预设可保存曲目、表情动作、片段时长和动作偏移。 |
-| 聊天朗读 | Windows 上可从「工具」开启，将自己发送的普通聊天在本机合成语音并通过 Emotecraft 播放。 |
-| SSTV 图像传输 | 从工作室的「工具 → SSTV」通过 Emotecraft 音频发送图片。数字 OFDM 模式从上到下发送同一张图的条带，每条校验通过后立即显示。最长边 2048 像素，高清图单段预算 64 KiB，按图像复杂度自动压缩和缩放。也可切换到 Robot 36。 |
+| 按键语音 | 选择麦克风和输入增益，按住快捷键录音，松开后通过 Emotecraft 发送。每段最长 10 秒。 |
+| 聊天朗读 | 在「工具 → 聊天朗读设置」中开启。支持 Windows 本地语音和 Windows 讲述人音色，以及可选的豆包、DeepSeek、千问 TTS 和 Azure Speech，附试听。 |
+| SSTV 图像传输 | 从工作室的「工具 → SSTV」通过 Emotecraft 音频发送图片。数字 OFDM 模式从上到下发送同一张图的条带，每条校验通过后立即显示。最长边 2048 像素，高清图单段预算 64 KiB，按图像复杂度自动压缩和缩放。也可切换到 Robot 36。接收历史支持预览和保存 PNG。 |
 
 客户端启动时会后台检测本机可用的 Node.js 和 FFmpeg。两项都可用时不弹窗；首次发现缺少运行时时会在主菜单打开安装界面，确认后才会下载，并保存到当前 Minecraft 实例的 `emotecraft-music/runtime/`。下载优先使用清华大学 TUNA 镜像；镜像下载失败或整包校验未通过时，自动尝试对应上游。选择稍后不会反复弹窗；以后可从 **工作室 → 设置 → 运行时设置** 或 `/emusic runtime` 重新打开。音频转码需要 FFmpeg；自定义音源和 Windows x64 上的内置网易云音源还需要 Node.js。搜索和在线播放仍需联网。
 

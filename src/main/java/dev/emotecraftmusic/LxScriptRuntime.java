@@ -315,23 +315,31 @@ final class LxScriptRuntime {
             try { reply = pending.get(remaining(deadline), TimeUnit.NANOSECONDS); }
             catch (ExecutionException | TimeoutException e) { throw new IOException("Custom source HTTP request failed or exceeded its limits."); }
             finally { if (!pending.isDone()) pending.cancel(true); }
-            String raw = new String(reply.body(), StandardCharsets.UTF_8);
-            var result = new JsonObject();
-            result.addProperty("statusCode", reply.statusCode());
-            result.addProperty("statusMessage", "");
-            result.addProperty("bytes", reply.body().length);
-            result.addProperty("raw", Base64.getEncoder().encodeToString(reply.body()));
-            var replyHeaders = new JsonObject();
-            reply.headers().map().forEach((key, values) -> replyHeaders.addProperty(key, String.join(", ", values)));
-            result.add("headers", replyHeaders);
-            // Avoid recursive parsing of arbitrary network input. Non-JSON stays text.
-            try { result.add("body", CustomMusicSources.parse(raw)); }
-            catch (IOException e) { result.addProperty("body", raw); }
-            if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES - 256) {
-                throw new IOException("Custom source HTTP response exceeds its encoded size limit.");
-            }
-            return result;
+            return encodeHttpReply(reply.statusCode(), reply.headers().map(), reply.body());
         } catch (IllegalArgumentException e) { throw new IOException("Invalid custom source HTTP options."); }
+    }
+
+    static JsonObject encodeHttpReply(int statusCode, java.util.Map<String, List<String>> headers, byte[] bytes) throws IOException {
+        String raw = new String(bytes, StandardCharsets.UTF_8);
+        var result = new JsonObject();
+        result.addProperty("statusCode", statusCode);
+        result.addProperty("statusMessage", "");
+        result.addProperty("bytes", bytes.length);
+        result.addProperty("raw", Base64.getEncoder().encodeToString(bytes));
+        var replyHeaders = new JsonObject();
+        headers.forEach((key, values) -> replyHeaders.addProperty(key, String.join(", ", values)));
+        result.add("headers", replyHeaders);
+        // Keep the existing strict JSON checks. The worker reconstructs body from raw.
+        try {
+            CustomMusicSources.parse(raw);
+            result.addProperty("jsonBody", true);
+        } catch (IOException ignored) {
+            // Non-JSON and over-complex JSON stay text.
+        }
+        if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_BYTES - 256) {
+            throw new IOException("Custom source HTTP response exceeds its encoded size limit.");
+        }
+        return result;
     }
 
     record RequestBody(byte[] bytes, String contentType) {}

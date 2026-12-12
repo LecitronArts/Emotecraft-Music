@@ -35,9 +35,10 @@ public final class StudioBackdrop {
 
     private StudioBackdrop() {}
 
-    record Region(float x, float y, float width, float height, float alpha, float radius, boolean musicHud, float cropWidth, float cropHeight) {
+    record Region(float x, float y, float width, float height, float alpha, float radius, boolean musicHud,
+                  float cropWidth, float cropHeight, float monochromeHeight) {
         Region(float x, float y, int width, int height, float alpha) {
-            this(x, y, width, height, alpha, RADIUS, false, width, height);
+            this(x, y, width, height, alpha, RADIUS, false, width, height, 0);
         }
     }
 
@@ -87,7 +88,8 @@ public final class StudioBackdrop {
             data.putFloat(cropX).putFloat(cropY).putFloat(sampleWidth).putFloat(sampleHeight);
             data.putFloat(main.width).putFloat(main.height).putFloat(scale).putFloat(region.radius);
             data.putFloat(left).putFloat(bottom).putFloat(width).putFloat(height);
-            data.putFloat(region.alpha).putFloat(centerWeight).putFloat(region.musicHud ? 1 : 0).putFloat(0);
+            data.putFloat(region.alpha).putFloat(centerWeight).putFloat(region.musicHud ? 1 : 0)
+                    .putFloat(region.monochromeHeight * scale);
             for (int i = 0; i < PAIRS; i++) {
                 data.putFloat(offsets[i]).putFloat(weights[i]).putFloat(0).putFloat(0);
             }

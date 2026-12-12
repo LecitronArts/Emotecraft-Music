@@ -17,7 +17,8 @@ import java.util.concurrent.TimeUnit;
 /** Standalone checks for streamed downloads and duration-aware clip conversion. */
 public final class AudioSourcesSmoke {
     public static void main(String[] args) throws Exception {
-        verifyChatSpeechInput();
+        verifyChatSpeechWave();
+        if ("1".equals(System.getenv("EMUSIC_QA_CHAT_SPEECH"))) verifyWindowsChatSpeech();
         verifyDownloads();
         verifyMediaError();
         verifyOriginalOpus();
@@ -31,12 +32,46 @@ public final class AudioSourcesSmoke {
         }
     }
 
-    private static void verifyChatSpeechInput() {
-        for (String message : List.of("", " ", "!", "?", ".", "\u3002", "\u2665\uFE0F", "\uD83D\uDE00", " !? ")) {
-            require(!ChatSpeech.hasSpeakableText(message), "symbol-only chat must skip speech: " + message);
+    private static void verifyChatSpeechWave() throws Exception {
+        Path wave = Files.createTempFile("emusic-test-speech-", ".wav");
+        try {
+            // PCM WAVEFORMATEX (18-byte fmt chunk): even without samples this file is 46 bytes.
+            writeSpeechWave(wave, new byte[0]);
+            require(!ChatSpeech.hasAudibleSamples(wave), "a WAV header is not speech");
+            writeSpeechWave(wave, new byte[4096]);
+            require(!ChatSpeech.hasAudibleSamples(wave), "silent PCM is not speech");
+            byte[] samples = new byte[4096];
+            samples[samples.length - 1] = 20;
+            writeSpeechWave(wave, samples);
+            require(ChatSpeech.hasAudibleSamples(wave), "an audible sample after silence is retained");
+        } finally {
+            Files.deleteIfExists(wave);
         }
-        for (String message : List.of("a", "7", "\u597D", "\u597D\uFF01", "hello?", "\uD840\uDC00")) {
-            require(ChatSpeech.hasSpeakableText(message), "chat with letters or digits can be spoken: " + message);
+    }
+
+    private static void writeSpeechWave(Path wave, byte[] samples) throws Exception {
+        var wav = java.nio.ByteBuffer.allocate(46 + samples.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        var ascii = java.nio.charset.StandardCharsets.US_ASCII;
+        wav.put("RIFF".getBytes(ascii)).putInt(38 + samples.length).put("WAVEfmt ".getBytes(ascii));
+        wav.putInt(18).putShort((short) 1).putShort((short) 1).putInt(22050).putInt(44100)
+                .putShort((short) 2).putShort((short) 16).putShort((short) 0);
+        wav.put("data".getBytes(ascii)).putInt(samples.length).put(samples);
+        Files.write(wave, wav.array());
+    }
+
+    // Opt-in: these pronunciations depend on the installed Windows voice.
+    private static void verifyWindowsChatSpeech() throws Exception {
+        Path wave = Files.createTempFile("emusic-test-windows-speech-", ".wav");
+        try {
+            var sources = new AudioSources(new MusicTracks(wave.getParent()));
+            require(sources.synthesizeChat(ChatSpeechSettings.DEFAULT, "!", progress -> { throw new AssertionError("silent speech reached encoding"); }) == null,
+                    "the Windows voice did not pronounce !");
+            for (String text : List.of("+", "&", "a")) {
+                require(ChatSpeech.render(text, wave), "the Windows voice pronounced " + text);
+            }
+            System.out.println("PASS: Windows speech skips ! and pronounces +, & and a");
+        } finally {
+            Files.deleteIfExists(wave);
         }
     }
 

@@ -266,9 +266,14 @@ public final class CustomMusicSourcesSmoke {
                     let node = deep.musicInfo;
                     for (let i = 0; i < 40; i++) node = node.child = {};
                     return [oversized, {platform: 'unknown', musicInfo: {}}, null, deep,
+                        {platform: 'local', musicInfo: {name: 'Lyrics only'}},
                         {platform: 'wy', musicInfo: {name: 'Playable'}}];
                 });
-                """ + INIT));
+                lx.send('inited', {sources: {
+                    wy: {type:'music', actions:['musicUrl'], qualitys:['128k']},
+                    local: {type:'music', actions:['lyric'], qualitys:[]}
+                }});
+                """));
         registry.setActive(source.id());
         check(registry.search("mixed").stream().map(TrackSource::title).toList().equals(List.of("Playable")),
                 "bad or oversized rows do not hide playable search results");

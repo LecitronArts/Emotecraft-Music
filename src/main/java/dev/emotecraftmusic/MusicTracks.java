@@ -102,8 +102,18 @@ final class MusicTracks {
         return checkedAnimation("external_audio", sound);
     }
 
+    static Animation voice(Path opus) throws IOException {
+        try (InputStream input = Files.newInputStream(opus)) {
+            return checkedAnimation("voice_chat", readSound(input), VoiceEmote.newId());
+        }
+    }
+
     private static Animation checkedAnimation(String id, OpusSound sound) throws IOException {
-        var animation = create(id, sound);
+        return checkedAnimation(id, sound, UUID.randomUUID());
+    }
+
+    private static Animation checkedAnimation(String id, OpusSound sound, UUID uuid) throws IOException {
+        var animation = create(id, sound, uuid);
         verifyPacketBudget(new EmotePacket.Builder().configureToStreamEmote(animation).build(), PacketBound.SERVER);
         verifyPacketBudget(new EmotePacket.Builder().configureToStreamEmote(animation, new UUID(0, 0)).build(), PacketBound.CLIENT);
         return animation;
@@ -128,7 +138,7 @@ final class MusicTracks {
     Animation demo() throws IOException {
         try (InputStream input = MusicTracks.class.getResourceAsStream("/assets/emotecraft_music/demo.opus")) {
             if (input == null) throw new MusicText.Failure("emotecraft_music.error.demo_missing");
-            return create("demo", readSound(input));
+            return create("demo", readSound(input), UUID.randomUUID());
         }
     }
 
@@ -140,11 +150,11 @@ final class MusicTracks {
         return sound;
     }
 
-    private static Animation create(String id, OpusSound sound) throws IOException {
+    private static Animation create(String id, OpusSound sound, UUID uuid) throws IOException {
         // Positive one-shot clock, with no transforms on the player. Emotecraft uses its time to play the Opus track.
         int ticks = Math.ceilDiv(sound.playable(), SAMPLES_PER_TICK) + 2;
         var metadata = new JsonObject();
-        metadata.addProperty("uuid", UUID.randomUUID().toString());
+        metadata.addProperty("uuid", uuid.toString());
         var name = new JsonObject();
         name.addProperty("text", "Music: " + id);
         metadata.add("name", name);

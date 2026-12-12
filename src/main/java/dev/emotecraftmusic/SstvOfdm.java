@@ -82,7 +82,15 @@ final class SstvOfdm {
         }
     }
 
-    static Decoded decode(short[] pcm) throws InterruptedException {
+    record StripLayout(int width, int height, int[] endSamples) {}
+
+    @FunctionalInterface interface StripListener {
+        void decoded(StripLayout layout, int index, byte[] verifiedBytes);
+    }
+
+    static Decoded decode(short[] pcm) throws InterruptedException { return decode(pcm, null); }
+
+    static Decoded decode(short[] pcm, StripListener listener) throws InterruptedException {
         int sync = locate(pcm);
         if (sync < 0) return null;
         var modem = new Modem();
@@ -95,13 +103,14 @@ final class SstvOfdm {
             int magic = header.getInt();
             if ((magic != MAGIC && magic != LEGACY_MAGIC) || header.getInt(HEADER - 4) != crc(bytes, HEADER - 4)) continue;
             int payload = headerStart + symbols(HEADER) * SYMBOL;
-            var frame = magic == MAGIC ? decodeStrips(pcm, modem, header, payload) : decodeLegacy(pcm, modem, header, payload);
+            var frame = magic == MAGIC ? decodeStrips(pcm, modem, header, payload, listener) : decodeLegacy(pcm, modem, header, payload);
             if (frame != null) return frame;
         }
         return null;
     }
 
-    private static Decoded decodeStrips(short[] pcm, Modem modem, ByteBuffer header, int start) throws InterruptedException {
+    private static Decoded decodeStrips(short[] pcm, Modem modem, ByteBuffer header, int start,
+                                        StripListener listener) throws InterruptedException {
         int width = header.getInt(), height = header.getInt(), total = header.getInt(), directoryCrc = header.getInt();
         if (!validSize(width, height) || !validLength(total)) return null;
         int count = SstvDigitalImage.stripCount(height), dirLength = count * 8;
@@ -119,10 +128,16 @@ final class SstvOfdm {
         int[] endSamples = new int[count];
         int cursor = start + symbols(dirLength) * SYMBOL;
         for (int i = 0; i < count; i++) {
+            cursor += symbols(directory.getInt(i * 8)) * SYMBOL;
+            endSamples[i] = cursor;
+        }
+        var layout = new StripLayout(width, height, endSamples);
+        cursor = start + symbols(dirLength) * SYMBOL;
+        for (int i = 0; i < count; i++) {
             int length = directory.getInt(), stripCrc = directory.getInt();
             strips[i] = checkedRead(pcm, modem, cursor, length, stripCrc);
-            cursor += symbols(length) * SYMBOL;
-            endSamples[i] = cursor;
+            if (listener != null) listener.decoded(layout, i, strips[i]);
+            cursor = endSamples[i];
         }
         return new Decoded(width, height, strips, endSamples);
     }

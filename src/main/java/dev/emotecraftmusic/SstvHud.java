@@ -4,7 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
-/** Displays the current transfer and shares the receive texture with the Studio. */
+/** Displays the current transfer in the HUD. */
 final class SstvHud {
     private static final long HOLD = 8_000_000_000L, STOP_HOLD = 3_000_000_000L;
     private static final long ENTER = 260_000_000L, EXIT = 180_000_000L;
@@ -86,12 +86,6 @@ final class SstvHud {
         boolean showing(long now) {
             return id != 0 && (duration == 0 || now - since < duration);
         }
-    }
-
-    void drawImage(GuiGraphicsExtractor g, Minecraft client, SstvTransfer.Reception reception,
-                   int x, int y, int width, int height) {
-        refreshReceiveTexture(client, reception);
-        image.draw(g, x, y, width, height);
     }
 
     private void refreshReceiveTexture(Minecraft client, SstvTransfer.Reception reception) {

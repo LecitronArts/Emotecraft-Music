@@ -1,6 +1,5 @@
 package dev.emotecraftmusic;
 
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -25,8 +24,9 @@ final class SstvPanel {
     private Minecraft client;
     private MusicMod music;
     private SstvScreen screen;
-    private StudioActionButton choose, transmit, cancel, save, clear;
+    private StudioActionButton choose, transmit, cancel, save, clear, history;
     private final SstvImage outgoingImage = new SstvImage("sstv_selected");
+    private final SstvImage incomingImage = new SstvImage("sstv_studio_received");
     private PreviewSource source;
     private Component pendingStatus;
     private SstvTransfer.Preview preview;
@@ -36,8 +36,10 @@ final class SstvPanel {
     private boolean previewPending;
     private int[] uploadedPreview;
     private int uploadedPreviewRows;
+    private int[] uploadedReceivePixels;
+    private int uploadedReceiveRows;
     private Component message;
-    private boolean error, picking, sending, sentSelection, saving;
+    private boolean error, picking, sending, sentSelection;
     private long saveResultId;
     private Component saveResult;
     private boolean saveFailed;
@@ -63,7 +65,7 @@ final class SstvPanel {
         int actionWidth = x + sendWidth - PAD - actionX;
         transmit = new StudioActionButton(actionX, footer, actionWidth, label("send"), true, ignored -> send());
         cancel = new StudioActionButton(actionX, footer, actionWidth, label("cancel"), false, ignored -> cancel());
-        int receiveButtonWidth = Math.min(57, (receiveWidth - 2 * PAD - buttonGap) / 2);
+        int receiveButtonWidth = Math.min(66, (receiveWidth - 2 * PAD - 2 * buttonGap) / 3);
         int clearX = receiveX + receiveWidth - PAD - receiveButtonWidth;
         save = new StudioActionButton(clearX - buttonGap - receiveButtonWidth, footer, receiveButtonWidth,
                 label("save"), true, ignored -> save());
@@ -73,7 +75,9 @@ final class SstvPanel {
                     screen.setFocused(choose);
                     update();
                 });
-        for (var button : List.of(choose, transmit, cancel, save, clear)) {
+        history = new StudioActionButton(receiveX + PAD, footer, receiveButtonWidth,
+                label("history"), false, ignored -> client.gui.setScreen(new SstvHistoryScreen(screen, music)));
+        for (var button : List.of(choose, transmit, cancel, history, save, clear)) {
             add.accept(button);
             tooltip.accept(button, button == save ? label("save_hint") : button.getMessage());
         }
@@ -93,7 +97,7 @@ final class SstvPanel {
         var reception = snapshot.receive();
         clear.active = clear.visible = reception != null && terminal(reception);
         save.visible = clear.visible;
-        save.active = reception != null && reception.complete() && !saving;
+        save.active = reception != null && reception.complete() && !SstvHistory.CLIENT.saving(reception.id());
         if ((!save.visible && screen.getFocused() == save) || (!clear.visible && screen.getFocused() == clear)) {
             screen.setFocused(choose);
         }
@@ -212,31 +216,23 @@ final class SstvPanel {
 
     private void save() {
         var reception = SstvTransfer.snapshot().receive();
-        if (saving || reception == null || !reception.complete()) return;
-        var directory = FabricLoader.getInstance().getGameDir().resolve("emotecraft-music").resolve("sstv");
-        saving = true;
-        update();
-        Thread.ofVirtual().name("emusic-sstv-save").start(() -> {
-            boolean failed;
-            try {
-                SstvTransfer.saveReceived(directory, reception);
-                failed = false;
-            } catch (IOException | RuntimeException failure) {
-                failed = true;
-            }
-            boolean result = failed;
-            client.execute(() -> {
-                saving = false;
-                saveResultId = reception.id();
-                saveFailed = result;
-                saveResult = label(result ? "save_failed" : "saved");
-                if (client.gui.screen() == screen) update();
-            });
+        if (reception == null || !reception.complete()) return;
+        SstvHistory.CLIENT.save(client, reception, success -> {
+            saveResultId = reception.id();
+            saveFailed = !success;
+            saveResult = label(success ? "saved" : "save_failed");
+            if (client.gui.screen() == screen) update();
         });
+        update();
     }
 
     void close() {
-        if (client != null) outgoingImage.release(client);
+        if (client != null) {
+            outgoingImage.release(client);
+            incomingImage.release(client);
+        }
+        uploadedReceivePixels = null;
+        receiveId = Long.MIN_VALUE;
         uploadedPreview = null;
         if (previewTask != null) {
             previewTask.interrupt();
@@ -316,9 +312,14 @@ final class SstvPanel {
     private void extractReceive(GuiGraphicsExtractor g, SstvTransfer.Reception reception) {
         int left = receiveX + PAD, width = receiveWidth - 2 * PAD;
         int footer = clear.getY();
-        if (reception == null && receiveId != Long.MIN_VALUE) receiveId = Long.MIN_VALUE;
+        if (reception == null && receiveId != Long.MIN_VALUE) {
+            incomingImage.release(client);
+            uploadedReceivePixels = null;
+            receiveId = Long.MIN_VALUE;
+        }
         if (reception != null && reception.id() != receiveId) {
             receiveId = reception.id();
+            uploadedReceivePixels = null;
             receiveProgress.snap(0);
             receiveReveal.snap(0);
         }
@@ -329,32 +330,45 @@ final class SstvPanel {
         if (active) rightText(g, percent(progress), left + width, y + 11, StudioPalette.ACCENT);
 
         int viewY = y + 20;
-        int viewHeight = Math.max(0, footer - (save.visible ? 21 : 9) - viewY);
+        int viewHeight = Math.max(0, footer - (active ? 27 : 21) - viewY);
         if (viewHeight >= 12) {
             rect(g, left, viewY, width, viewHeight, VIEW_BACKGROUND);
             if (reception != null) {
+                refreshIncomingImage(reception);
                 float reveal = receiveReveal.approach(1, 160_000_000L);
                 float opacity = StudioSkin.alpha();
                 StudioSkin.opacity(opacity * reveal);
                 try {
-                    music.hud().sstv().drawImage(g, client, reception, left, viewY, width, viewHeight);
+                    incomingImage.draw(g, left, viewY, width, viewHeight);
                 } finally {
                     StudioSkin.opacity(opacity);
                 }
-                if (active) bar(g, left, footer - 6, width, receiveProgress.approach(progress, 180_000_000L), StudioPalette.ACCENT);
+                if (active) bar(g, left, viewY + viewHeight + 3, width, receiveProgress.approach(progress, 180_000_000L), StudioPalette.ACCENT);
             } else {
                 if (viewHeight >= 34) imageIcon(g, left + (width - 16) / 2, viewY + viewHeight / 2 - 14, 16, 0xffa8b2c4);
                 centerText(g, label("listening"), left, viewY + viewHeight / 2 + (viewHeight >= 34 ? 8 : 0),
                         width - 8, 0xffe2e6ee);
             }
         }
-        int captionY = save.visible ? footer - 10 : footer + 10;
+        int captionY = footer - 10;
         boolean showSaveResult = reception != null && saveResult != null && reception.id() == saveResultId;
         Component caption = reception == null ? label(viewHeight >= 12 ? "auto_receive" : "listening")
                 : showSaveResult ? saveResult : reception.interrupted() ? label("interrupted")
                 : reception.complete() ? label("received") : label("from", reception.sender());
         int captionColor = showSaveResult && saveFailed ? StudioPalette.ERROR : StudioPalette.SECONDARY;
         if (captionY >= y + 28) text(g, caption, left, captionY, captionColor, width, StudioNanoVG.SMALL);
+    }
+
+    private void refreshIncomingImage(SstvTransfer.Reception reception) {
+        int[] pixels = reception.argb();
+        int rows = Math.clamp(reception.lines(), 0, reception.height());
+        boolean reset = uploadedReceivePixels != pixels || rows < uploadedReceiveRows;
+        if (reset || rows > uploadedReceiveRows) {
+            incomingImage.upload(client, pixels, reset ? 0 : uploadedReceiveRows, rows, reset,
+                    reception.width(), reception.height());
+            uploadedReceivePixels = pixels;
+            uploadedReceiveRows = rows;
+        }
     }
 
     static boolean terminal(SstvTransfer.Reception reception) {

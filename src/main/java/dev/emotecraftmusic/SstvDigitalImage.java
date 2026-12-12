@@ -60,23 +60,40 @@ final class SstvDigitalImage {
             if (image != null) rows[0] = image.height();
             return new Result(image, frame.endSamples(), rows, image != null);
         }
-        int width = frame.width(), height = frame.height();
-        int[] argb = new int[width * height];
-        boolean complete = true;
-        for (int i = 0; i < strips.length; i++) {
-            int top = i * height / strips.length, bottom = (i + 1) * height / strips.length;
-            var strip = readStrip(strips[i]);
-            if (strip == null || strip.width() != width || strip.height() != bottom - top) {
-                complete = false;
-                continue;
-            }
-            System.arraycopy(strip.argb(), 0, argb, top * width, (bottom - top) * width);
-            rows[i] = bottom;
-        }
-        return new Result(new Pixels(width, height, argb), frame.endSamples(), rows, complete);
+        var layout = new SstvOfdm.StripLayout(frame.width(), frame.height(), frame.endSamples());
+        var image = new ProgressiveImage(layout);
+        for (int i = 0; i < strips.length; i++) image.accept(i, readStrip(strips[i]));
+        return image.result();
     }
 
-    private static Pixels readStrip(byte[] bytes) {
+    /** Updated by a single thread, with strips applied in wire order. */
+    static final class ProgressiveImage {
+        private final Pixels pixels;
+        private final int[] endSamples, rows;
+        private int processed, valid;
+
+        ProgressiveImage(SstvOfdm.StripLayout layout) {
+            int width = layout.width(), height = layout.height();
+            pixels = new Pixels(width, height, new int[width * height]);
+            endSamples = layout.endSamples();
+            rows = new int[endSamples.length];
+        }
+
+        void accept(int index, Pixels strip) {
+            processed++;
+            int top = index * pixels.height() / rows.length;
+            int bottom = (index + 1) * pixels.height() / rows.length;
+            if (strip == null || strip.width() != pixels.width() || strip.height() != bottom - top) return;
+            System.arraycopy(strip.argb(), 0, pixels.argb(), top * pixels.width(), strip.argb().length);
+            rows[index] = bottom;
+            valid++;
+        }
+
+        boolean finished() { return processed == rows.length; }
+        Result result() { return new Result(pixels, endSamples, rows, valid == rows.length); }
+    }
+
+    static Pixels readStrip(byte[] bytes) {
         try {
             return read(bytes, MAX_EDGE);
         } catch (IOException e) {

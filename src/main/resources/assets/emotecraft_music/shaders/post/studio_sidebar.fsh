@@ -6,7 +6,7 @@ layout(std140) uniform Sidebar {
     vec4 Crop;      // origin in framebuffer pixels, half-resolution size
     vec4 Frame;     // framebuffer size, GUI scale, corner radius
     vec4 Rail;      // left, bottom, width, height in framebuffer pixels
-    vec4 Material;  // visibility and center weight
+    vec4 Material;  // visibility, center weight, HUD flag, monochrome height in framebuffer pixels
     vec4 Taps[8];   // paired bilinear offsets and weights
 };
 layout(location = 0) in vec2 texCoord;
@@ -35,7 +35,12 @@ void main() {
     if (!hud && local.x >= extent.x - 1.0 && local.y > 1.0 && local.y < extent.y - 1.0) d = -1.0;
     float coverage = clamp(0.5 - d * Frame.z, 0.0, 1.0);
     vec3 color = texture(InSampler, (pixel - Crop.xy) / (2.0 * Crop.zw)).rgb;
-    if (hud) color = mix(color, vec3(0.045, 0.068, 0.115), 0.70);
+    if (hud) {
+        float voiceCoverage = clamp(Material.w - (pixel.y - Rail.y) + 0.5, 0.0, 1.0);
+        float gray = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(mix(color, vec3(0.045, 0.068, 0.115), 0.70),
+                    vec3(mix(gray, 0.065, 0.82)), voiceCoverage);
+    }
     fragColor = vec4(color, coverage * Material.x);
 #else
     vec2 stepUV = (STUDIO_STEP == 1 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) / Crop.zw;

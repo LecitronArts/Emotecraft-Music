@@ -13,7 +13,6 @@ final class MusicActionsScreen extends StudioListPanel {
     private Component status;
     private boolean error;
     private Button playback;
-    private Button chatSpeech;
     private SstvScreen sstvScreen;
     private boolean showsCancel;
 
@@ -26,7 +25,7 @@ final class MusicActionsScreen extends StudioListPanel {
         super.init();
         span = Math.min(286, span);
         left = (width - span) / 2;
-        int panelHeight = Math.min(track == null ? 181 : 198, height - 12);
+        int panelHeight = Math.min(track == null ? 205 : 198, height - 12);
         top = (height - panelHeight) / 2;
         bottom = top + panelHeight;
         int half = (span - 6) / 2;
@@ -37,15 +36,15 @@ final class MusicActionsScreen extends StudioListPanel {
             action("settings", left, actions + 28, half, () -> show(new MusicPreferencesScreen(this, music)));
             playback = button(tr("emotecraft_music.actions.demo"), left + half + 6, actions + 28, span - half - 6,
                     this::playOrCancel);
-            chatSpeech = button(Component.empty(), left, actions + 56, half, () -> {
-                status = null;
-                music.toggleChatSpeech(this::report);
-                tickWindow();
-            });
-            chatSpeech.active = ChatSpeech.supported();
+            var speechSettings = button(tr("emotecraft_music.chat_speech.settings"), left, actions + 56, half,
+                    () -> show(new ChatSpeechScreen(this, music)));
+            tooltip(speechSettings, tr(music.chatSpeechSettings().enabled() ? "emotecraft_music.chat_speech.on"
+                    : "emotecraft_music.chat_speech.off"));
             var sstv = button(SstvPanel.label("tab"), left + half + 6, actions + 56, span - half - 6,
                     this::showSstv);
             tooltip(sstv, SstvPanel.label("title"));
+            button(VoiceChat.label("settings"), left, actions + 84, span,
+                    () -> show(new VoiceSettingsScreen(this, music)));
         } else {
             action("append", left, actions, half, () -> add(false));
             action("play_next", left + half + 6, actions, span - half - 6, () -> add(true));
@@ -68,15 +67,14 @@ final class MusicActionsScreen extends StudioListPanel {
     }
 
     private void playOrCancel() {
-        if (showsCancel) music.cancelLoading(minecraft, this::report);
+        if (music.loadingMusic()) music.cancelLoading(minecraft, this::report);
         else if (!music.busy()) music.start(minecraft, track == null ? TrackSource.demo() : track, this::report);
         tickWindow();
     }
 
     @Override protected void tickWindow() {
-        if (chatSpeech != null) chatSpeech.setMessage(tr(!chatSpeech.active ? "emotecraft_music.chat_speech.unavailable"
-                : music.chatSpeechEnabled() ? "emotecraft_music.chat_speech.on" : "emotecraft_music.chat_speech.off"));
-        showsCancel = music.busy();
+        showsCancel = music.loadingMusic();
+        playback.active = showsCancel || !music.busy();
         playback.setMessage(tr(showsCancel ? "emotecraft_music.studio.cancel"
                 : track == null ? "emotecraft_music.actions.demo" : "emotecraft_music.actions.play"));
     }

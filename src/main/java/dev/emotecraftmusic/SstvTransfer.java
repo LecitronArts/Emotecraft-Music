@@ -93,7 +93,7 @@ final class SstvTransfer {
         PreparedMusic prepared;
         DetectedImage localImage;
         long deadline;
-        boolean started;
+        final SendClock clock = new SendClock();
 
         Send(LocalPlayer player, Level world, Preview preview) {
             this.player = player;
@@ -103,15 +103,41 @@ final class SstvTransfer {
         }
     }
 
+    static final class SendClock {
+        private static final int MAX_STALLED_TICKS = 100;
+        private boolean started;
+        private long lastSample = -1;
+        private int stalledTicks;
+
+        Phase tick(boolean current, boolean playing, boolean paused, boolean startExpired, long played, int playable) {
+            if (current && played >= playable) return Phase.COMPLETE;
+            if (!current || !playing) {
+                return started || startExpired ? Phase.INTERRUPTED : Phase.SENDING;
+            }
+            started = true;
+            if (played > lastSample) {
+                lastSample = played;
+                stalledTicks = 0;
+            } else if (!paused && ++stalledTicks >= MAX_STALLED_TICKS) {
+                return Phase.INTERRUPTED;
+            }
+            return Phase.SENDING;
+        }
+    }
+
     private static final class Receive {
         final RemotePlayer player;
         final Animation animation;
         final DetectedImage image;
+        final SstvDigitalImage.ProgressiveImage progressive;
+        long played;
 
-        Receive(RemotePlayer player, Animation animation, DetectedImage image) {
+        Receive(RemotePlayer player, Animation animation, DetectedImage image,
+                SstvDigitalImage.ProgressiveImage progressive) {
             this.player = player;
             this.animation = animation;
             this.image = image;
+            this.progressive = progressive;
         }
     }
 
@@ -133,6 +159,11 @@ final class SstvTransfer {
         return outgoing != null && outgoing.player == player && outgoing.prepared != null;
     }
 
+    private static boolean allowsLocalReception(Minecraft client) {
+        var server = client.getSingleplayerServer();
+        return client.level != null && server != null && !server.isPublished();
+    }
+
     static int send(MusicMod mod, Minecraft client, String name, Preview preview, BiConsumer<Component, Boolean> report) {
         if (!(client.player instanceof IPlayerEntity emotes) || client.level == null) {
             report.accept(tr("emotecraft_music.playback.world_required"), true);
@@ -147,15 +178,18 @@ final class SstvTransfer {
         boolean digital = preview.digital() != null;
         transmission = new Transmission(++sendId, name, preview.pixels(),
                 Phase.PREPARING, 0, 0, preview.width(), preview.height(), digital);
+        boolean compareLocally = allowsLocalReception(client);
         request.task = ENCODER.submit(() -> {
             try {
                 var animation = MusicTracks.externalReplay(MusicTracks.sound(preview.audio().animation()));
                 var prepared = new PreparedMusic(animation, preview.audio().pcm());
-                var detected = detectImage(prepared.pcm().samples());
-                if (detected == null) throw new IOException("Unable to recognize outgoing image audio");
+                var detected = compareLocally ? detectImage(prepared.pcm().samples()) : null;
                 client.execute(() -> start(client, request, prepared, detected, report));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                client.execute(() -> {
+                    if (outgoing == request) finishSend(Phase.INTERRUPTED);
+                });
             } catch (IOException | RuntimeException e) {
                 LOG.log(System.Logger.Level.DEBUG, "Unable to prepare SSTV", e);
                 client.execute(() -> {
@@ -184,8 +218,10 @@ final class SstvTransfer {
             report.accept(tr("emotecraft_music.playback.start_refused"), true);
             return;
         }
-        request.localImage = detected;
-        localReceived = beginReception(++receiveId, request.player.getDisplayName().getString(), detected, true);
+        if (detected != null && allowsLocalReception(client)) {
+            request.localImage = detected;
+            localReceived = beginReception(++receiveId, request.player.getDisplayName().getString(), detected, true);
+        }
         transmission = transmission.withProgress(Phase.SENDING, 0, 0);
     }
 
@@ -222,25 +258,35 @@ final class SstvTransfer {
             return;
         }
         if (request.prepared == null) return;
-        var controller = ((IPlayerEntity) request.player).emotecraft$getEmote();
-        if (controller.getCurrentAnimationInstance() == request.prepared.animation()) {
-            request.started = true;
-            var sound = (OpusSound) request.prepared.animation().data().getRaw(SongPacket.OPUS_KEY);
-            float played = controller.getAnimationTime() * SstvRobot36.RATE;
-            if (localReceived != null && request.localImage != null) {
-                localReceived = advanceReception(localReceived, request.localImage, (long) played, false);
+        var player = (IPlayerEntity) request.player;
+        var controller = player.emotecraft$getEmote();
+        boolean current = controller.getCurrentAnimationInstance() == request.prepared.animation();
+        var sound = (OpusSound) request.prepared.animation().data().getRaw(SongPacket.OPUS_KEY);
+        long played = (long) (controller.getAnimationTime() * SstvRobot36.RATE);
+        var phase = request.clock.tick(current, player.isPlayingEmote(), client.isPaused(),
+                System.nanoTime() - request.deadline >= 0, played, sound.playable());
+        if (current && localReceived != null && request.localImage != null) {
+            localReceived = advanceReception(localReceived, request.localImage, played, false);
+        }
+        if (phase != Phase.SENDING) {
+            try {
+                // Release the Emotecraft slot as well as our send state, but never stop a replacement emote.
+                if (current && player.isPlayingEmote() && !ClientEmoteAPI.stopEmote()) {
+                    LOG.log(System.Logger.Level.WARNING, "Emotecraft refused to stop the finished SSTV transfer");
+                }
+            } finally {
+                finishSend(phase);
             }
-            float fraction = played / sound.playable();
-            if (fraction >= 1) finishSend(Phase.COMPLETE);
-            else if (request.digital != null) {
-                int rows = Math.max(transmission.lines(), request.digital.visibleRows((long) played));
-                transmission = transmission.withProgress(Phase.SENDING, Math.max(transmission.progress(), fraction), rows);
-            } else {
-                int lines = playedLines((long) played, request.startSample, transmission.lines(), HEIGHT);
-                transmission = transmission.withProgress(Phase.SENDING, Math.clamp(fraction, transmission.progress(), 1), lines);
-            }
-        } else if (request.started || System.nanoTime() - request.deadline >= 0) {
-            finishSend(Phase.INTERRUPTED);
+            return;
+        }
+        if (!current) return;
+        float fraction = played / (float) sound.playable();
+        if (request.digital != null) {
+            int rows = Math.max(transmission.lines(), request.digital.visibleRows(played));
+            transmission = transmission.withProgress(Phase.SENDING, Math.max(transmission.progress(), fraction), rows);
+        } else {
+            int lines = playedLines(played, request.startSample, transmission.lines(), HEIGHT);
+            transmission = transmission.withProgress(Phase.SENDING, Math.clamp(fraction, transmission.progress(), 1), lines);
         }
     }
 
@@ -307,16 +353,24 @@ final class SstvTransfer {
         var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         image.setRGB(0, 0, width, height, reception.argb(), 0, width);
         Files.createDirectories(directory);
-        Path output = Files.createTempFile(directory, "sstv-", ".png");
+        Path pending = Files.createTempFile(directory, "sstv-", ".part");
+        Path output = pending.resolveSibling(pending.getFileName().toString().replace(".part", ".png"));
         boolean saved = false;
         try {
-            try (var stream = Files.newOutputStream(output)) {
+            try (var stream = Files.newOutputStream(pending)) {
                 if (!ImageIO.write(image, "png", stream)) throw new IOException("PNG writer unavailable");
             }
+            Files.move(pending, output);
             saved = true;
             return output;
         } finally {
-            if (!saved) Files.deleteIfExists(output);
+            if (!saved) Files.deleteIfExists(pending);
+        }
+    }
+
+    static BufferedImage readSaved(Path file) throws IOException {
+        try (var stream = Files.newInputStream(file)) {
+            return readSource(stream);
         }
     }
 
@@ -395,7 +449,7 @@ final class SstvTransfer {
 
     /** Inspect the received Opus signal before volume/attenuation, even if game audio is muted. */
     private static void observe(Animation animation, float initialTick, UUID sender) {
-        if (!(animation.data().getRaw(SongPacket.OPUS_KEY) instanceof OpusSound sound)
+        if (VoiceEmote.matches(animation) || !(animation.data().getRaw(SongPacket.OPUS_KEY) instanceof OpusSound sound)
                 || sound.loopStart() != OpusSound.NO_LOOP || sound.playable() < SstvRobot36.RATE / 10) return;
         var client = Minecraft.getInstance();
         // The Emotecraft event also fires for the local sender and before the new animation is installed.
@@ -407,16 +461,13 @@ final class SstvTransfer {
             DETECTOR.execute(() -> {
                 try {
                     var pcm = PreparedMusic.awaitDecoded(sound::decoded).samples();
-                    var detected = detectImage(pcm);
-                    if (detected == null) return;
-                    client.execute(() -> {
-                        if (client.level != player.level() || player.isRemoved() || incoming != null) return;
-                        var controller = ((IPlayerEntity) player).emotecraft$getEmote();
-                        if (controller.getCurrentAnimationInstance() != animation) return;
-                        incoming = new Receive(player, animation, detected);
-                        received = beginReception(++receiveId, player.getDisplayName().getString(), detected, false);
-                        tickReceive();
-                    });
+                    var stream = new RemoteDecode(client, player, animation);
+                    var frame = SstvOfdm.decode(pcm, stream::decodedStrip);
+                    if (frame != null && frame.width() != 0) return; // Strips were dispatched individually.
+                    var robot = frame == null ? SstvRobot36.decode(pcm) : null;
+                    if (frame == null && robot == null) return;
+                    var image = new DetectedImage(robot, frame == null ? null : SstvDigitalImage.decode(frame));
+                    client.execute(() -> stream.begin(image, null));
                 } catch (IOException e) {
                     LOG.log(System.Logger.Level.DEBUG, "Unable to inspect emote audio for SSTV", e);
                 } catch (InterruptedException e) {
@@ -424,6 +475,41 @@ final class SstvTransfer {
                 }
             });
         });
+    }
+
+    private static final class RemoteDecode {
+        private final Minecraft client;
+        private final RemotePlayer player;
+        private final Animation animation;
+        // Bound and updated only on the client thread.
+        private Receive reception;
+
+        RemoteDecode(Minecraft client, RemotePlayer player, Animation animation) {
+            this.client = client;
+            this.player = player;
+            this.animation = animation;
+        }
+
+        void decodedStrip(SstvOfdm.StripLayout layout, int index, byte[] verifiedBytes) {
+            var pixels = SstvDigitalImage.readStrip(verifiedBytes);
+            client.execute(() -> {
+                if (index == 0) begin(null, layout);
+                if (reception == null || incoming != reception) return;
+                reception.progressive.accept(index, pixels);
+                tickReceive();
+            });
+        }
+
+        void begin(DetectedImage image, SstvOfdm.StripLayout layout) {
+            if (client.level != player.level() || player.isRemoved() || incoming != null) return;
+            var controller = ((IPlayerEntity) player).emotecraft$getEmote();
+            if (controller.getCurrentAnimationInstance() != animation) return;
+            var progressive = layout == null ? null : new SstvDigitalImage.ProgressiveImage(layout);
+            reception = incoming = new Receive(player, animation, image, progressive);
+            var initial = progressive == null ? image : new DetectedImage(null, progressive.result());
+            received = beginReception(++receiveId, player.getDisplayName().getString(), initial, false);
+            if (progressive == null) tickReceive();
+        }
     }
 
     static void tick(Minecraft client) {
@@ -436,6 +522,10 @@ final class SstvTransfer {
             }
             if (outgoing == null || outgoing.world != world) localReceived = null;
         }
+        if (localReceived != null && !allowsLocalReception(client)) {
+            localReceived = null;
+            if (outgoing != null) outgoing.localImage = null;
+        }
         tickSend(client);
         tickReceive();
     }
@@ -445,8 +535,19 @@ final class SstvTransfer {
         var controller = ((IPlayerEntity) incoming.player).emotecraft$getEmote();
         boolean stopped = incoming.player.isRemoved() || controller.getCurrentAnimationInstance() != incoming.animation;
         long played = (long) (controller.getAnimationTime() * SstvRobot36.RATE);
-        received = advanceReception(received, incoming.image, played, stopped);
-        if (received.complete() || received.interrupted()) incoming = null;
+        if (incoming.progressive == null) {
+            received = advanceReception(received, incoming.image, played, stopped);
+        } else {
+            if (!stopped) incoming.played = Math.max(incoming.played, played);
+            var digital = incoming.progressive.result();
+            boolean interrupted = stopped && incoming.played < digital.endSample();
+            received = advanceDigitalReception(received, digital, incoming.played, interrupted,
+                    incoming.progressive.finished());
+        }
+        if (received.complete() || received.interrupted()) {
+            SstvHistory.CLIENT.remember(received);
+            incoming = null;
+        }
     }
 
     static Reception beginReception(long id, String sender, DetectedImage image, boolean local) {
@@ -458,7 +559,7 @@ final class SstvTransfer {
 
     static Reception advanceReception(Reception reception, DetectedImage image, long played, boolean stopped) {
         if (reception.complete() || reception.interrupted()) return reception;
-        if (image.digital() != null) return advanceDigitalReception(reception, image.digital(), played, stopped);
+        if (image.digital() != null) return advanceDigitalReception(reception, image.digital(), played, stopped, true);
         var robot = image.robot();
         int lines = reception.lines();
         if (!stopped) lines = playedLines(played, robot.startSample(), lines, robot.lines());
@@ -469,9 +570,9 @@ final class SstvTransfer {
                 WIDTH, HEIGHT, lines / (float) HEIGHT, false, reception.local());
     }
 
-    private static Reception advanceDigitalReception(Reception reception, SstvDigitalImage.Result digital,
-                                                      long played, boolean stopped) {
-        boolean atEnd = !stopped && played >= digital.endSample();
+    static Reception advanceDigitalReception(Reception reception, SstvDigitalImage.Result digital,
+                                              long played, boolean stopped, boolean finishedDecoding) {
+        boolean atEnd = finishedDecoding && !stopped && played >= digital.endSample();
         boolean complete = atEnd && digital.complete();
         boolean interrupted = stopped || (atEnd && !complete);
         float progress = stopped ? reception.progress()
@@ -497,7 +598,15 @@ final class SstvTransfer {
         }
     }
 
+    static void deleteCachedReception(long id) {
+        var history = SstvHistory.CLIENT;
+        if (history.saving(id) || !history.contains(id)) return;
+        history.discard(id);
+        if (received != null && received.id() == id) received = null;
+    }
+
     static void shutdown() {
+        SstvHistory.CLIENT.clear();
         DETECTOR.shutdownNow();
         ENCODER.shutdownNow();
         outgoing = null;

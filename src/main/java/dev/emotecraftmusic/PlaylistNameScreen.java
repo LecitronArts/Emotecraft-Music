@@ -9,6 +9,7 @@ import net.minecraft.network.chat.Component;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -22,6 +23,7 @@ final class PlaylistNameScreen extends StudioListPanel {
     private EditBox input;
     private Button save;
     private Component error;
+    private boolean saving;
 
     PlaylistNameScreen(Screen parent, MusicMod music, LocalPlaylists.Playlist playlist,
                        Supplier<List<TrackSource>> tracks, Consumer<UUID> saved) {
@@ -71,16 +73,26 @@ final class PlaylistNameScreen extends StudioListPanel {
         } catch (IllegalArgumentException e) {
             if (!name.isEmpty()) error = MusicLocalPlaylistPanel.label("invalid_name");
         }
-        save.active = !name.isBlank() && error == null;
+        save.active = !saving && !name.isBlank() && error == null;
     }
 
     private void save() {
         if (!save.active) return;
         var store = music.localPlaylists();
-        UUID id = editing;
-        if (id == null) id = store.create(name, tracks.get());
-        else if (!store.rename(id, name)) return;
-        UUID result = id;
+        if (editing != null) {
+            if (store.rename(editing, name)) finish(editing);
+            return;
+        }
+        saving = true;
+        save.active = false;
+        var result = new CompletableFuture<Boolean>();
+        UUID id = store.create(name, tracks.get(), result);
+        result.thenAccept(success -> minecraft.execute(() -> {
+            if (minecraft.gui.screen() == this) finish(success ? id : null);
+        }));
+    }
+
+    private void finish(UUID result) {
         dismiss(() -> {
             minecraft.gui.setScreen(parent);
             saved.accept(result);
@@ -97,7 +109,7 @@ final class PlaylistNameScreen extends StudioListPanel {
 
     @Override protected void extractPanel(GuiGraphicsExtractor g, int mx, int my, float delta) {
         text(g, getTitle(), left, top + 18, span, StudioPalette.LABEL, StudioNanoVG.SECTION);
-        StudioSkin.draw(g, "input", left, fieldY(), span, StudioLayout.CONTROL_HEIGHT);
+        StudioSkin.draw(g, input.isFocused() ? "search_focus" : "search", left, fieldY(), span, StudioLayout.CONTROL_HEIGHT);
         if (error != null) text(g, error, left, fieldY() + 34, span, StudioPalette.ERROR, StudioNanoVG.SMALL);
     }
 }

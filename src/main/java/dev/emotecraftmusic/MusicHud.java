@@ -24,6 +24,7 @@ final class MusicHud {
     private static final long OPEN = 280_000_000L, CLOSE = 220_000_000L;
 
     private final MusicMod music;
+    private final VoiceHud voice = new VoiceHud();
     private final SstvHud sstv = new SstvHud();
     private final ChatSpeechCaption speech = new ChatSpeechCaption();
     private Card card;
@@ -151,6 +152,7 @@ final class MusicHud {
         speech.clear();
         releaseLyrics();
         playbackReveal.snap(0);
+        voice.clear();
         region = null;
     }
 
@@ -178,14 +180,18 @@ final class MusicHud {
         int fullPlaybackHeight = speaking ? ChatSpeechCaption.HEIGHT : card == null ? 0 : HEIGHT;
         float playbackHeight = fullPlaybackHeight * playback;
         var transfer = sstv.frame();
-        float height = playbackHeight + transfer.height();
+        voice.frame(music.voice());
+        float voiceTop = playbackHeight + transfer.height();
+        float height = voiceTop + voice.height();
         if (height < 1) return;
-        float visibility = Math.max(fullPlaybackHeight == 0 ? 0 : playback, transfer.reveal());
+        float preceding = Math.max(fullPlaybackHeight == 0 ? 0 : playback, transfer.reveal());
+        float visibility = Math.max(preceding, voice.reveal());
 
         // Reserve room for both transfers without changing the text scale as rows animate.
         float maxWidth = Math.min(g.guiWidth() - 2f * MARGIN, g.guiWidth() / 3f);
         float maxHeight = (g.guiHeight() - 2f * MARGIN) * .75f;
-        float fit = Math.min(DEFAULT_SCALE, Math.min(maxWidth / WIDTH, maxHeight / MAX_HEIGHT));
+        int cropHeight = (playbackHeight > 0 ? fullPlaybackHeight : 0) + transfer.fullHeight() + voice.fullHeight();
+        float fit = Math.min(DEFAULT_SCALE, Math.min(maxWidth / WIDTH, maxHeight / Math.max(MAX_HEIGHT, cropHeight)));
         if (fit <= 0) return;
         float scale = fit * (.96f + .04f * visibility);
         var window = client.getWindow();
@@ -193,9 +199,8 @@ final class MusicHud {
         float left = Math.round((window.getWidth() - WIDTH * scale * guiScale) / 2f) / (float) guiScale;
         float radius = Math.min(19, height / 2);
         // Resize the blur targets only when the set of sections changes, never during a reveal.
-        int cropHeight = (playbackHeight > 0 ? fullPlaybackHeight : 0) + transfer.fullHeight();
         region = new StudioBackdrop.Region(left, MARGIN, WIDTH * scale, height * scale,
-                visibility, radius * scale, true, WIDTH * fit, cropHeight * fit);
+                visibility, radius * scale, true, WIDTH * fit, cropHeight * fit, voice.height() * scale);
         g.pose().pushMatrix().translate(left, MARGIN).scale(scale);
         try {
             var font = StudioNanoVG.get();
@@ -207,6 +212,7 @@ final class MusicHud {
                     if (transfer.height() >= 1) divider(g, playbackHeight, Math.min(playback, transfer.reveal()));
                 }
                 sstv.draw(g, client, font, transfer, playbackHeight, WIDTH);
+                voice.draw(g, font, voiceTop, WIDTH, voiceTop >= 1 ? preceding : 0);
             } finally {
                 font.end();
             }

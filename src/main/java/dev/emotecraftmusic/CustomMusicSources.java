@@ -238,10 +238,7 @@ final class CustomMusicSources implements AutoCloseable {
 
     synchronized TrackSource importTrack(String platform, String musicInfoJson, String title) throws IOException {
         var entry = active(readRegistry());
-        supportedQualities(entry, platform);
-        if (platform.equals("local") && !entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl")) {
-            throw new IOException("Custom source does not resolve local music URLs.");
-        }
+        playbackQualities(entry, platform);
         if (musicInfoJson == null || musicInfoJson.length() > MAX_TRACK_CHARS) throw new IOException("Invalid custom track musicInfo size.");
         return track(entry.source().id(), platform, object(parse(musicInfoJson)), title);
     }
@@ -256,8 +253,7 @@ final class CustomMusicSources implements AutoCloseable {
             var music = LxPlaylist.musicInfo(row);
             if (music == null) continue;
             String platform = string(music.get("source"));
-            if (platform == null || !entry.qualities().containsKey(platform)
-                    || (platform.equals("local") && !entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl"))) continue;
+            if (!canPlay(entry, platform)) continue;
             var meta = music.getAsJsonObject("meta");
             String songId = meta.get("songId").getAsString();
             var key = new PlaylistTrackKey(platform, songId, "kg".equals(platform) ? string(meta.get("hash")) : null);
@@ -316,7 +312,7 @@ final class CustomMusicSources implements AutoCloseable {
                 if (encoded == null || encoded.length() > MAX_SEARCH_ROW_CHARS) throw new IOException("Invalid custom source search row.");
                 var row = object(parse(encoded));
                 String platform = string(row.get("platform"));
-                supportedQualities(entry, platform);
+                playbackQualities(entry, platform);
                 tracks.add(track(entry.source().id(), platform, object(row.get("musicInfo")), string(row.get("title"))));
             } catch (IOException e) {
                 if (firstInvalidRow == null) firstInvalidRow = e;
@@ -558,14 +554,20 @@ final class CustomMusicSources implements AutoCloseable {
         return supported;
     }
 
-    private static String quality(Entry entry, String platform, JsonObject music) throws IOException {
+    private static boolean canPlay(Entry entry, String platform) {
+        return platform != null && entry.qualities().containsKey(platform)
+                && (!platform.equals("local") || entry.localActions().isEmpty() || entry.localActions().contains("musicUrl"));
+    }
+
+    private static List<String> playbackQualities(Entry entry, String platform) throws IOException {
         var supported = supportedQualities(entry, platform);
-        if (platform.equals("local")) {
-            if (!entry.localActions().isEmpty() && !entry.localActions().contains("musicUrl")) {
-                throw new IOException("Custom source does not resolve local music URLs.");
-            }
-            return null;
-        }
+        if (!canPlay(entry, platform)) throw new IOException("Custom source does not resolve local music URLs.");
+        return supported;
+    }
+
+    private static String quality(Entry entry, String platform, JsonObject music) throws IOException {
+        var supported = playbackQualities(entry, platform);
+        if (platform.equals("local")) return null;
         var qualities = music.get("_types") instanceof JsonObject types ? types : new JsonObject();
         var listed = music.get("types") instanceof JsonArray types ? types : new JsonArray();
         for (String quality : supported) {

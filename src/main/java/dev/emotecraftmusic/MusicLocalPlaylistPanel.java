@@ -13,6 +13,7 @@ import net.minecraft.network.chat.Component;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -33,7 +34,7 @@ final class MusicLocalPlaylistPanel {
     private final Consumer<AbstractWidget> add;
     private final BiConsumer<AbstractWidget, Component> tooltip;
     private final Consumer<AbstractWidget> focus;
-    private final Runnable picked;
+    private final Consumer<Boolean> picked;
     private final Runnable loaded;
     private final TrackSource pickedTrack;
     private UUID openId;
@@ -42,10 +43,11 @@ final class MusicLocalPlaylistPanel {
     private Rows rows;
     private Button open, saveQueue, rename, delete, load, up, down, remove;
     private Component message;
+    private boolean savingPick;
 
     MusicLocalPlaylistPanel(MusicMod music, Screen host, Runnable refresh, Consumer<AbstractWidget> add,
                             BiConsumer<AbstractWidget, Component> tooltip, Consumer<AbstractWidget> focus,
-                            TrackSource pickedTrack, Runnable picked, Runnable loaded) {
+                            TrackSource pickedTrack, Consumer<Boolean> picked, Runnable loaded) {
         this.music = music;
         store = music.localPlaylists();
         this.host = host;
@@ -102,7 +104,7 @@ final class MusicLocalPlaylistPanel {
     private boolean hasSelection() { return selected >= 0 && selected < size(); }
 
     void tick() {
-        if (open != null) open.active = hasSelection();
+        if (open != null) open.active = hasSelection() && !savingPick;
         if (saveQueue != null) saveQueue.active = music.queue().size() > 0;
         if (load != null) load.active = detail() != null && !music.busy();
         if (rename != null) rename.active = detail() != null;
@@ -116,12 +118,16 @@ final class MusicLocalPlaylistPanel {
     private Minecraft client() { return Minecraft.getInstance(); }
 
     private void editName(boolean copyQueue) {
+        if (savingPick) return;
         var editing = copyQueue ? null : detail();
         client().gui.setScreen(new PlaylistNameScreen(host, music, editing,
                 picked != null ? () -> List.of(pickedTrack) : copyQueue ? music.queue()::sources : List::of,
                 id -> {
-                    if (picked != null) picked.run();
-                    else if (editing == null) open(id);
+                    if (picked != null) picked.accept(id != null);
+                    else if (id == null) {
+                        message = label("save_failed");
+                        rebuild();
+                    } else if (editing == null) open(id);
                     else rebuild();
                 }));
     }
@@ -142,12 +148,19 @@ final class MusicLocalPlaylistPanel {
     }
 
     private void activate() {
-        if (detail() != null || !hasSelection()) return;
+        if (savingPick || detail() != null || !hasSelection()) return;
         var playlist = store.entries().get(selected);
         if (picked == null) open(playlist.id());
         else {
-            store.append(playlist.id(), pickedTrack);
-            picked.run();
+            var client = client();
+            var result = new CompletableFuture<Boolean>();
+            savingPick = true;
+            tick();
+            if (!store.append(playlist.id(), pickedTrack, result)) result.complete(false);
+            result.thenAccept(success -> client.execute(() -> {
+                savingPick = false;
+                if (client.gui.screen() == host) picked.accept(success);
+            }));
         }
     }
 

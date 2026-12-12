@@ -34,6 +34,7 @@ public final class MusicSmoke {
         verifyPlaybackTimeline();
         verifyBackgroundMusicDucking();
         verifyDirectLinkLength();
+        verifyMicrophoneGain();
         var dir = Files.createTempDirectory("emotecraft-music-test-");
         var file = dir.resolve("custom.opus");
         var bad = dir.resolve("bad.opus");
@@ -77,6 +78,51 @@ public final class MusicSmoke {
         }
         String cache = System.getenv("EMUSIC_TEST_FFMPEG_CACHE");
         if (cache != null) verifyTranscode(cache);
+        String voiceCache = System.getenv("EMUSIC_TEST_VOICE_FFMPEG_CACHE");
+        if (voiceCache != null) verifyVoiceEmote(voiceCache);
+    }
+
+    private static void verifyMicrophoneGain() throws IOException {
+        var configDir = Files.createTempDirectory("voice-settings-test-");
+        var config = configDir.resolve("voice.properties");
+        try {
+            Files.writeString(config, "enabled=false\nmicrophone=Test mic\n");
+            require(VoiceSettings.load(config).equals(new VoiceSettings(false, "Test mic", 100)), "legacy gain defaults to 100%");
+            var changed = new VoiceSettings(true, "Test mic", 300);
+            changed.save(config);
+            require(VoiceSettings.load(config).equals(changed), "gain persists with device selection");
+            Files.writeString(config, "microphoneGain=bad\n");
+            require(VoiceSettings.load(config).microphoneGain() == 100, "invalid gain defaults safely");
+        } finally {
+            Files.deleteIfExists(config);
+            Files.deleteIfExists(configDir);
+        }
+        short[] pcm = {123, 20_000, -20_000, 1_000, -432};
+        require(VoiceAudio.applyGain(pcm, 1, 3, 300) == 32_768, "meter reflects amplified and saturated peak");
+        require(pcm[0] == 123 && pcm[1] == Short.MAX_VALUE && pcm[2] == Short.MIN_VALUE && pcm[3] == 3_000
+                && pcm[4] == -432, "gain saturates without advancing outside the capture batch");
+        require(VoiceAudio.applyGain(pcm, 3, 1, 50) == 1_500 && pcm[3] == 1_500, "gain attenuates");
+        require(VoiceAudio.applyGain(pcm, 3, 1, 0) == 0 && pcm[3] == 0, "zero gain silences the clip");
+        System.out.println("PASS: microphone gain defaults, persistence, saturation, attenuation and mute");
+    }
+
+    private static void verifyVoiceEmote(String cache) throws Exception {
+        short[] pcm = new short[VoiceEmote.MAX_SAMPLES];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (short) (8_000 * Math.sin(i * .17));
+        var prepared = VoiceEmote.prepare(pcm, new FfmpegRuntime(Path.of(cache)));
+        var voice = prepared.animation();
+        require(voice.boneAnimations().isEmpty() && VoiceEmote.matches(voice), "voice marker and no pose tracks");
+        require(!voice.uuid().equals(VoiceEmote.newId()), "distinct voice IDs");
+        require(prepared.pcm().samples().length >= 480_000, "full 10-second Opus clip decoded");
+        var upload = roundTrip(new EmotePacket.Builder().configureToStreamEmote(voice).build(), PacketBound.SERVER);
+        var download = roundTrip(new EmotePacket.Builder().configureToStreamEmote(upload.data.emoteData,
+                UUID.randomUUID()).build(), PacketBound.CLIENT);
+        require(download.data.emoteData.uuid().equals(voice.uuid()), "voice UUID survives relay");
+        var received = download.data.emoteData;
+        require(VoiceEmote.matches(received), "voice marker survives the Emotecraft relay");
+        require(PreparedMusic.decode(received).pcm().samples().length >= 480_000, "relayed clip decodes");
+        require(Math.abs(VoiceEmote.progress(received, 5) - .5f) < .005f, "voice HUD playback clock");
+        System.out.println("PASS: 10-second FFmpeg voice encode, decode, and Emotecraft packet round trip");
     }
 
     private static void verifyLocalPlaybackEcho(Animation serverAnimation, UUID played, UUID otherAnimation) {
