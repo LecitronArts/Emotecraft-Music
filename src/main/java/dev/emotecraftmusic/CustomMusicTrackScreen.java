@@ -64,6 +64,7 @@ final class CustomMusicTrackScreen extends StudioWindow {
         titleField = addRenderableWidget(new EditBox(studioFont, content + 10,
                 titleY + CONTROL_HEIGHT / 2 - StudioInputFont.CENTER_OFFSET, Math.max(1, span - 44), 13, label("optional_title")));
         titleField.setMaxLength(180);
+        fieldPadding(titleField, 10);
         titleField.setBordered(false);
         titleField.setTextShadow(false);
         titleField.setTextColor(StudioPalette.LABEL);

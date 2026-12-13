@@ -43,6 +43,16 @@ final class LxCatalogSmoke {
             };
         });
         check(mixed.stream().map(LxCatalog.Song::platform).toList().equals(List.of("kw", "tx")));
+        var secondPage = LxCatalog.search(Set.of("kw", "kg", "tx"), "test", 1, 10, uri -> {
+            String params = uri.getRawQuery();
+            return switch (uri.getHost()) {
+                case "search.kuwo.cn" -> { check(params.contains("pn=1&rn=10")); yield kuwo.getBytes(StandardCharsets.UTF_8); }
+                case "songsearch.kugou.com" -> { check(params.contains("page=2&pagesize=10")); yield kugou.getBytes(StandardCharsets.UTF_8); }
+                case "c.y.qq.com" -> { check(params.contains("p=2&n=10")); yield qq.getBytes(StandardCharsets.UTF_8); }
+                default -> throw new AssertionError("Unrequested provider");
+            };
+        });
+        check(secondPage.size() == 3);
         check(LxCatalog.decode("kw", "{\"TOTAL\":\"0\"}").isEmpty());
         try {
             LxCatalog.search(Set.of("kw"), "test", uri -> "{\"bad\":true}".getBytes(StandardCharsets.UTF_8));

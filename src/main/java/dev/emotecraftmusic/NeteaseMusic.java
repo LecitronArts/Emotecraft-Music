@@ -219,8 +219,15 @@ final class NeteaseMusic implements AutoCloseable {
     boolean verifyRuntime() throws IOException, InterruptedException { return request("verify", "").getAsBoolean(); }
 
     List<TrackSource> search(String query) throws IOException, InterruptedException {
-        if (query.isBlank() || query.length() > SearchHistory.MAX_QUERY_LENGTH) return List.of();
-        return readTracks(request("search", query));
+        return searchPage(query, 0).rows();
+    }
+
+    SongPage searchPage(String query, int offset) throws IOException, InterruptedException {
+        if (query.isBlank() || query.length() > SearchHistory.MAX_QUERY_LENGTH) return SongPage.EMPTY;
+        var current = session;
+        var result = (current == null ? request("search", query, null, offset)
+                : requestWithSession("search", query, current, offset)).getAsJsonObject();
+        return new SongPage(readTracks(result.get("rows")), result.get("next").getAsInt());
     }
 
     private static List<TrackSource> readTracks(JsonElement response) throws IOException {

@@ -30,6 +30,8 @@ final class ChatSpeechScreen extends StudioListPanel {
     private Component status;
     private boolean error;
     private Runnable stopPreview;
+    private long previewUntil;
+    private final ChatSpeechSettings original;
 
     ChatSpeechScreen(Screen parent, MusicMod music) {
         super(parent, music, tr(KEY + "settings"));
@@ -49,6 +51,7 @@ final class ChatSpeechScreen extends StudioListPanel {
         azureVoice = current.azure().voice();
         azureRate = Integer.toString(current.azure().rate());
         narratorVoice = current.narratorVoice();
+        original = draft();
     }
 
     @Override protected void init() {
@@ -208,7 +211,8 @@ final class ChatSpeechScreen extends StudioListPanel {
         if (save == null || preview == null) return;
         boolean valid = draft().valid();
         save.active = !loading() && valid;
-        preview.active = !loading() && valid && available();
+        preview.setMessage(tr(stopPreview == null ? KEY + "preview" : "emotecraft_music.clip.stop"));
+        preview.active = stopPreview != null || (!loading() && valid && available());
     }
 
     private boolean available() {
@@ -225,18 +229,21 @@ final class ChatSpeechScreen extends StudioListPanel {
         }
         try {
             music.saveChatSpeechSettings(settings);
-            onClose();
+            stopSample();
+            super.onClose();
         } catch (IOException e) { status = tr(KEY + "save_failed"); error = true; }
     }
 
     private void preview() {
-        stopSample();
+        if (stopPreview != null) { stopSample(); refreshButtons(); return; }
         var settings = draft();
         String sample = tr(KEY + "sample").getString();
         load(() -> music.sources().synthesizeChat(settings, sample, ignored -> {}), animation -> {
             try {
                 if (animation == null) throw new IOException("No audible speech");
-                stopPreview = MusicClipPreview.play(minecraft, MusicTracks.sound(animation));
+                var sound = MusicTracks.sound(animation);
+                stopPreview = MusicClipPreview.play(minecraft, sound);
+                previewUntil = System.nanoTime() + sound.playable() * 1_000_000_000L / 48_000;
                 status = tr(KEY + "preview_playing");
                 error = false;
             } catch (IOException e) { previewFailed(e); }
@@ -252,10 +259,36 @@ final class ChatSpeechScreen extends StudioListPanel {
     }
 
     private void stopSample() {
-        if (stopPreview != null) stopPreview.run();
+        if (stopPreview == null) return;
+        stopPreview.run();
         stopPreview = null;
+        if (tr(KEY + "preview_playing").equals(status)) status = null;
     }
 
+    @Override protected void tickWindow() {
+        if (stopPreview != null && System.nanoTime() - previewUntil >= 0) {
+            stopSample();
+            refreshButtons();
+        }
+    }
+
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (event.isEscape() && stopPreview != null) { stopSample(); refreshButtons(); return true; }
+        if (event.isConfirmation() && event.hasControlDownWithQuirk() && save.active) {
+            save();
+            return true;
+        }
+        return super.handleKey(event);
+    }
+
+    @Override public void onClose() {
+        stopSample();
+        if (draft().equals(original)) super.onClose();
+        else {
+            if (loading()) status = null;
+            confirmAction(tr(KEY + "discard_title"), tr(KEY + "discard_detail"), tr(KEY + "discard"), super::onClose);
+        }
+    }
     @Override public void removed() { stopSample(); super.removed(); }
 
     @Override protected void extractPanel(GuiGraphicsExtractor g, int mx, int my, float delta) {

@@ -139,9 +139,9 @@ final class SongLyricView extends AbstractWidget {
         }
 
         return switch (event.key()) {
-            case InputConstants.KEY_PAGEUP -> scrollBy(-Math.max(29, height - 17));
+            case InputConstants.KEY_HOME -> scrollBy(-maxScroll());
+            case InputConstants.KEY_END -> scrollBy(maxScroll());
             default -> false;
-            case InputConstants.KEY_PAGEDOWN -> scrollBy(Math.max(29, height - 17));
             case InputConstants.KEY_DOWN -> scrollBy(29.0);
             case InputConstants.KEY_UP -> scrollBy(-29.0);
         };

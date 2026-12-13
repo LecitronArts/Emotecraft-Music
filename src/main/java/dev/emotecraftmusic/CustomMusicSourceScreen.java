@@ -253,6 +253,19 @@ final class CustomMusicSourceScreen extends StudioWindow {
         rebuildWidgets();
     }
 
+    @Override protected boolean handleKey(net.minecraft.client.input.KeyEvent event) {
+        if (event.keycode() == com.mojang.blaze3d.platform.InputConstants.KEYCODE_F5) {
+            if (!reading && !picking && !mutating) retry();
+            return true;
+        }
+        if (snapshot != null) {
+            int target = StudioNavigation.target(event.key(), offset, shown,
+                    StudioLayout.maxOffset(snapshot.entries().size(), shown), false);
+            if (target >= 0) { scroll(target - offset); return true; }
+        }
+        return super.handleKey(event);
+    }
+
     @Override protected boolean scrollWindow(double mx, double my, double sx, double sy) {
         if (sy != 0 && mx >= left && mx < left + span && my >= rowStart && my < rowStart + shown * ROW_HEIGHT) {
             scroll(sy < 0 ? 1 : -1);

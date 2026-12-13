@@ -85,7 +85,7 @@ final class MusicPlaylistImportScreen extends StudioWindow {
     private void readBackup(Path path) {
         var client = minecraft;
         reading = true;
-        result = null;
+        // Keep the last usable backup if reading the replacement fails.
         error = null;
         update();
         CustomMusicSourceScreen.runAsync(client, () -> backend.importPlaylist(path, source.id()), (loaded, failure) -> {
@@ -99,6 +99,14 @@ final class MusicPlaylistImportScreen extends StudioWindow {
             update();
             if (view.visible && client.getLastInputType().isKeyboard()) setInitialFocus(view);
         });
+    }
+
+    @Override public void onFilesDrop(java.util.List<Path> paths) {
+        if (busy() || paths.size() != 1) return;
+        var file = paths.getFirst();
+        String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        if (name.endsWith(".lxmc") || name.endsWith(".json")) readBackup(file);
+        else error = label("picker_files");
     }
 
     private boolean busy() { return picking || reading; }

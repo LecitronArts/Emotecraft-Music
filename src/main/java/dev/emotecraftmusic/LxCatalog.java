@@ -36,25 +36,29 @@ final class LxCatalog {
     static boolean supports(Set<String> platforms) { return PLATFORMS.stream().anyMatch(platforms::contains); }
 
     static List<Song> search(Set<String> platforms, String query) throws IOException, InterruptedException {
-        return search(platforms, query, PAGE_SIZE, uri -> HttpBytes.get(HTTP, uri, MAX_RESPONSE, REQUEST_SECONDS));
+        return search(platforms, query, 0, PAGE_SIZE, uri -> HttpBytes.get(HTTP, uri, MAX_RESPONSE, REQUEST_SECONDS));
     }
 
     static List<Song> searchAlternatives(Set<String> platforms, String query) throws IOException, InterruptedException {
-        return search(platforms, query, 25, uri -> HttpBytes.get(HTTP, uri, MAX_RESPONSE, REQUEST_SECONDS));
+        return search(platforms, query, 0, 25, uri -> HttpBytes.get(HTTP, uri, MAX_RESPONSE, REQUEST_SECONDS));
     }
 
     static List<Song> search(Set<String> platforms, String query, Fetch fetch) throws IOException, InterruptedException {
-        return search(platforms, query, PAGE_SIZE, fetch);
+        return search(platforms, query, 0, PAGE_SIZE, fetch);
     }
 
-    private static List<Song> search(Set<String> platforms, String query, int limit, Fetch fetch) throws IOException, InterruptedException {
+    static List<Song> searchPage(Set<String> platforms, String query, int page) throws IOException, InterruptedException {
+        return search(platforms, query, page, PAGE_SIZE, uri -> HttpBytes.get(HTTP, uri, MAX_RESPONSE, REQUEST_SECONDS));
+    }
+
+    static List<Song> search(Set<String> platforms, String query, int pageIndex, int limit, Fetch fetch) throws IOException, InterruptedException {
         var enabled = PLATFORMS.stream().filter(platforms::contains).toList();
         if (enabled.isEmpty()) throw new MusicText.Failure("emotecraft_music.source.catalog_unsupported");
         String keyword = URLEncoder.encode(query, StandardCharsets.UTF_8);
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var jobs = new ArrayList<Future<List<Song>>>();
             for (String platform : enabled) jobs.add(pool.submit(() -> {
-                byte[] body = fetch.get(endpoint(platform, keyword, limit));
+                byte[] body = fetch.get(endpoint(platform, keyword, pageIndex, limit));
                 if (body.length > MAX_RESPONSE) throw invalid();
                 return decode(platform, CustomMusicSources.decode(body), limit);
             }));
@@ -143,12 +147,12 @@ final class LxCatalog {
         return Integer.parseInt(interval.substring(0, colon)) * 60 + Integer.parseInt(interval.substring(colon + 1));
     }
 
-    private static URI endpoint(String platform, String query, int limit) {
+    private static URI endpoint(String platform, String query, int page, int limit) {
         return URI.create(switch (platform) {
-            case "kw" -> "https://search.kuwo.cn/r.s?client=kt&pn=0&rn=" + limit
+            case "kw" -> "https://search.kuwo.cn/r.s?client=kt&pn=" + page + "&rn=" + limit
                     + "&ft=music&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1&all=" + query;
-            case "kg" -> "https://songsearch.kugou.com/song_search_v2?platform=WebFilter&page=1&pagesize=" + limit + "&keyword=" + query;
-            case "tx" -> "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=1&n=" + limit + "&w=" + query;
+            case "kg" -> "https://songsearch.kugou.com/song_search_v2?platform=WebFilter&page=" + (page + 1) + "&pagesize=" + limit + "&keyword=" + query;
+            case "tx" -> "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&p=" + (page + 1) + "&n=" + limit + "&w=" + query;
             default -> throw new IllegalArgumentException("Unknown catalog");
         });
     }

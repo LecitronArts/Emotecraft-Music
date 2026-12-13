@@ -257,7 +257,9 @@ public final class CustomMusicSourcesSmoke {
         var source = registry.importScript(source(root, "mixed-search", """
                 lx.on('request', async () => 'https://1.1.1.1/test.mp3');
                 const oversized = {platform: 'wy', musicInfo: {name: 'Oversized', description: 'x'.repeat(8192)}};
-                lx.on('search', ({query}) => {
+                lx.on('search', ({query, page, limit}) => {
+                    if (query === 'pages' && limit === 30) return Array.from({length: 20}, (_, i) =>
+                        ({platform: 'wy', musicInfo: {name: 'Track ' + (19 * (page - 1) + i)}}));
                     if (query === 'empty') return [];
                     if (query === 'invalid') return [oversized];
                     if (query === 'over-limit') return Array(31).fill(oversized);
@@ -277,6 +279,13 @@ public final class CustomMusicSourcesSmoke {
         registry.setActive(source.id());
         check(registry.search("mixed").stream().map(TrackSource::title).toList().equals(List.of("Playable")),
                 "bad or oversized rows do not hide playable search results");
+        var firstPage = registry.searchPage("pages", source.id(), 0);
+        var secondPage = registry.searchPage("pages", source.id(), firstPage.next());
+        var combined = firstPage.append(secondPage);
+        check(firstPage.rows().size() == 20 && combined.rows().size() == 39
+                && combined.rows().get(20).title().equals("Track 20"), "pagination preserves order across overlapping pages");
+        check(combined.append(firstPage).next() == -1 && combined.append(SongPage.EMPTY).next() == -1,
+                "repeated or empty pages stop pagination");
         check(registry.search("empty").isEmpty(), "empty result is valid");
         expectIo(() -> registry.search("invalid"));
         expectIo(() -> registry.search("over-limit"));

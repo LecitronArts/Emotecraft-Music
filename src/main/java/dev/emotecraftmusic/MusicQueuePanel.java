@@ -90,7 +90,7 @@ final class MusicQueuePanel {
     boolean empty() { return entries.isEmpty(); }
 
     boolean cancelDrag() {
-        if (list == null || list.draggedId == NO_ENTRY) return false;
+        if (list == null || (list.draggedId == NO_ENTRY && !list.bar.dragging())) return false;
         list.cancelDrag();
         return true;
     }
@@ -227,6 +227,7 @@ final class MusicQueuePanel {
     }
 
     private final class QueueList extends AbstractWidget {
+        private final StudioNavigation.Scrollbar bar = new StudioNavigation.Scrollbar();
         private long draggedId = NO_ENTRY;
         private double pressY, pointerY, grabOffset;
         private float displayedOffset;
@@ -249,10 +250,22 @@ final class MusicQueuePanel {
             return Math.clamp((int) Math.floor((y - rowTop(0)) / rowHeight), 0, entries.size() - 1);
         }
 
+        private int thumbHeight() { return Math.min(height, Math.max(8, height * rows() / entries.size())); }
+
+        private void dragBar(double y) {
+            offset = bar.position(y - getY(), height, thumbHeight(), maxOffset());
+            scrollMotion.snap(offset);
+        }
+
         @Override public void onClick(MouseButtonEvent event, boolean doubleClick) {
             int index = -1;
             int hitTop = 0;
-            if (event.x() >= getRight() - (maxOffset() == 0 ? 0 : 7)) return;
+            if (maxOffset() > 0 && event.x() >= getRight() - 7) {
+                int thumb = thumbHeight();
+                bar.press(event.y() - getY(), Math.round((height - thumb) * displayedOffset / maxOffset()), thumb);
+                dragBar(event.y());
+                return;
+            }
             for (var row : renderedTops.entrySet()) {
                 if (row.getKey() > index && event.y() >= row.getValue() && event.y() < row.getValue() + rowHeight) {
                     index = row.getKey();
@@ -272,6 +285,7 @@ final class MusicQueuePanel {
         }
 
         @Override protected void onDrag(MouseButtonEvent event, double dx, double dy) {
+            if (bar.dragging()) { dragBar(event.y()); return; }
             if (draggedId == NO_ENTRY) return;
             pointerY = event.y();
             pointerInColumn = event.x() >= getX() && event.x() < getRight();
@@ -323,6 +337,7 @@ final class MusicQueuePanel {
         }
 
         void cancelDrag() {
+            bar.release();
             if (moved && draggedId != NO_ENTRY) {
                 settlingId = draggedId;
                 settlingTop = floatingTop();
@@ -333,7 +348,7 @@ final class MusicQueuePanel {
         }
 
         @Override public boolean keyPressed(KeyEvent event) {
-            if (!active || draggedId != NO_ENTRY) return false;
+            if (!active || !isFocused() || entries.isEmpty() || draggedId != NO_ENTRY) return false;
             int step = event.isUp() ? -1 : event.isDown() ? 1 : 0;
             if (step != 0 && event.hasShiftDown()) {
                 moveSelected(step);
@@ -353,6 +368,7 @@ final class MusicQueuePanel {
                 return true;
             }
             if (event.isSelection()) {
+                if (index < 0) select(offset, true);
                 playSelected();
                 return true;
             }
@@ -443,7 +459,7 @@ final class MusicQueuePanel {
                 }
             } finally { g.disableScissor(); }
             if (scrollGutter > 0) {
-                int thumb = Math.max(8, height * rows() / entries.size());
+                int thumb = thumbHeight();
                 int thumbY = getY() + Math.round((height - thumb) * displayedOffset / maxOffset());
                 g.fill(getRight() - 3, getY(), getRight() - 1, getBottom(), StudioSkin.modulate(StudioPalette.SEPARATOR));
                 g.fill(getRight() - 3, thumbY, getRight() - 1, thumbY + thumb, StudioSkin.modulate(StudioPalette.SECONDARY));

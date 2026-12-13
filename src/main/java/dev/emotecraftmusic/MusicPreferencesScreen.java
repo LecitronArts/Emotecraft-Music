@@ -53,7 +53,6 @@ final class MusicPreferencesScreen extends StudioWindow {
         int doneWidth = Math.min(78, (contentWidth - 6) / 2);
         addRenderableWidget(new StudioActionButton(contentX, footerY, contentWidth - doneWidth - 6,
                 tr(PREFIX + "edit_keys"), false, button -> {
-                    MusicControls.flush();
                     minecraft.gui.setScreen(new KeyBindsScreen(this, minecraft.options));
                 }));
         addRenderableWidget(new StudioActionButton(contentX + contentWidth - doneWidth, footerY, doneWidth,
@@ -64,8 +63,9 @@ final class MusicPreferencesScreen extends StudioWindow {
         return tr(PREFIX + (MusicControls.hudVisible() ? "hud_shown" : "hud_hidden"));
     }
 
+    @Override public void removed() { MusicControls.flush(); }
+
     @Override public void onClose() {
-        MusicControls.flush();
         dismiss(() -> minecraft.gui.setScreen(parent));
     }
 

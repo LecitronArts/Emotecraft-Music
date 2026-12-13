@@ -39,7 +39,7 @@ final class MusicLocalPlaylistPanel {
     private final TrackSource pickedTrack;
     private UUID openId;
     private int selected = -1;
-    private int offset;
+    private int offset, libraryOffset;
     private Rows rows;
     private Button open, saveQueue, rename, delete, load, up, down, remove;
     private Component message;
@@ -112,7 +112,7 @@ final class MusicLocalPlaylistPanel {
         if (up != null) up.active = hasSelection() && selected > 0;
         if (down != null) down.active = hasSelection() && selected + 1 < size();
         if (remove != null) remove.active = hasSelection();
-        rows.active = size() > 0 && rows.getHeight() > 0;
+        rows.active = !savingPick && size() > 0 && rows.getHeight() > 0;
     }
 
     private Minecraft client() { return Minecraft.getInstance(); }
@@ -165,6 +165,7 @@ final class MusicLocalPlaylistPanel {
     }
 
     private void open(UUID id) {
+        libraryOffset = offset;
         openId = id;
         selected = -1;
         offset = 0;
@@ -172,12 +173,14 @@ final class MusicLocalPlaylistPanel {
         rebuild();
     }
 
+    boolean savingPick() { return savingPick; }
+
     boolean back() {
         if (openId == null) return false;
         var previous = detail();
         openId = null;
         selected = previous == null ? -1 : store.entries().indexOf(previous);
-        offset = 0;
+        offset = libraryOffset;
         message = null;
         rebuild();
         return true;
@@ -249,6 +252,7 @@ final class MusicLocalPlaylistPanel {
 
     private final class Rows extends AbstractWidget {
         private final int stride;
+        private final StudioNavigation.Scrollbar bar = new StudioNavigation.Scrollbar();
 
         Rows(int x, int y, int w, int h, int stride) {
             super(x, y, w, h, label("title"));
@@ -257,17 +261,30 @@ final class MusicLocalPlaylistPanel {
 
         int visibleRows() { return Math.max(1, height / stride); }
 
+        private int thumbHeight() { return Math.min(height, Math.max(5, height * visibleRows() / size())); }
+
+        @Override protected void onDrag(MouseButtonEvent event, double dx, double dy) {
+            if (bar.dragging() && size() > 0) offset = bar.position(event.y() - getY(), height, thumbHeight(), maxOffset());
+        }
+
+        @Override public void onRelease(MouseButtonEvent event) { bar.release(); }
+
         @Override public void onClick(MouseButtonEvent event, boolean doubleClick) {
+            if (maxOffset() > 0 && event.x() >= getRight() - 7) {
+                int thumb = thumbHeight();
+                bar.press(event.y() - getY(), (height - thumb) * offset / maxOffset(), thumb);
+                onDrag(event, 0, 0);
+                return;
+            }
             int row = (int) (event.y() - getY()) / stride;
             int index = row + offset;
             if (row >= visibleRows() || index >= size()) return;
-            if (maxOffset() > 0 && event.x() >= getRight() - 7) return;
             select(index);
             if (doubleClick) activate();
         }
 
         @Override public boolean keyPressed(KeyEvent event) {
-            if (!isFocused() || size() == 0) return false;
+            if (!active || !isFocused() || size() == 0) return false;
             if (event.isDown() || event.isUp()) {
                 int step = event.isDown() ? 1 : -1;
                 if (event.hasShiftDown() && detail() != null) move(step);
@@ -323,7 +340,7 @@ final class MusicLocalPlaylistPanel {
                             captionWidth - 4, StudioPalette.SECONDARY, StudioNanoVG.SMALL);
                 }
                 if (maxOffset() > 0) {
-                    int thumb = Math.min(height, Math.max(5, height * visibleRows() / size()));
+                    int thumb = thumbHeight();
                     int top = getY() + (height - thumb) * offset / maxOffset();
                     g.fill(getRight() - 3, getY(), getRight() - 1, getBottom(), StudioSkin.modulate(StudioPalette.SEPARATOR));
                     g.fill(getRight() - 3, top, getRight() - 1, top + thumb, StudioSkin.modulate(StudioPalette.LABEL));

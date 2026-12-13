@@ -27,7 +27,10 @@ final class NeteaseAccountScreen extends StudioListPanel {
         var account = provider.account();
         renderedSignedIn = account != null;
         var action = button(label(account != null ? "sign_out" : attempt == null ? "sign_in" : "refresh_qr"),
-                left + span - 82, bottom - 28, 82, account == null ? this::start : this::logout);
+                left + span - 82, bottom - 28, 82, account == null ? this::start : () ->
+                        confirmAction(label("sign_out"), label("sign_out_confirm", account.displayName()), label("sign_out"), () -> {
+                            if (account.equals(provider.account())) logout();
+                        }));
         action.active = NeteaseMusic.supported() && !loading();
     }
 

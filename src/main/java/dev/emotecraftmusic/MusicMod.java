@@ -527,6 +527,10 @@ public final class MusicMod implements ClientModInitializer {
         return loading == null ? null : loading.progress;
     }
 
+    boolean preparingPreset(java.util.UUID id) {
+        return loading != null && loading.preset != null && loading.preset.id().equals(id);
+    }
+
     TrackSource preparing() {
         return loading == null ? null : loading.source;
     }

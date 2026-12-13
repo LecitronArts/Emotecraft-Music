@@ -3,6 +3,8 @@ package dev.emotecraftmusic;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.EditBox;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
@@ -14,6 +16,7 @@ import java.util.WeakHashMap;
 public abstract class StudioWindow extends Screen {
     private final StudioTooltip studioTooltip = new StudioTooltip();
     private final Map<AbstractWidget, Component> widgetHints = new WeakHashMap<>();
+    private final Map<EditBox, Integer> fieldInsets = new WeakHashMap<>();
     private StudioTooltip.Anchor regionHint;
     private boolean widgetHintsObscured;
     private StudioBackdrop.Region backdrop;
@@ -141,7 +144,23 @@ public abstract class StudioWindow extends Screen {
         return dismiss != null || clickWindow(local(event), doubleClick);
     }
 
+    // Borderless EditBoxes only occupy the text area, not the surrounding painted control.
+    protected final void fieldPadding(EditBox field, int inset) { fieldInsets.put(field, inset); }
+
     protected boolean clickWindow(MouseButtonEvent event, boolean doubleClick) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && !fieldInsets.isEmpty()) {
+            for (var child : children()) {
+                if (!(child instanceof EditBox field) || !field.active || !field.visible) continue;
+                Integer inset = fieldInsets.get(field);
+                if (inset == null) continue;
+                int top = field.getY() + StudioInputFont.CENTER_OFFSET - StudioLayout.CONTROL_HEIGHT / 2;
+                if (event.x() < field.getX() - inset || event.x() >= field.getRight() + inset
+                        || event.y() < top || event.y() >= top + StudioLayout.CONTROL_HEIGHT) continue;
+                event = new MouseButtonEvent(Math.clamp(event.x(), field.getX(), field.getRight() - 1),
+                        Math.clamp(event.y(), field.getY(), field.getBottom() - 1), event.buttonInfo());
+                break;
+            }
+        }
         return super.mouseClicked(event, doubleClick);
     }
 
@@ -165,7 +184,13 @@ public abstract class StudioWindow extends Screen {
         return dismiss != null || handleKey(event);
     }
 
-    protected boolean handleKey(KeyEvent event) { return super.keyPressed(event); }
+    protected boolean handleKey(KeyEvent event) {
+        if (event.isEscape() && getFocused() instanceof EditBox) {
+            setFocused(null);
+            return true;
+        }
+        return super.keyPressed(event);
+    }
 
     private MouseButtonEvent local(MouseButtonEvent event) {
         double shift = (1 - visibility()) * 12;

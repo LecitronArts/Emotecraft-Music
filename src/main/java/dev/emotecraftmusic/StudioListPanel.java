@@ -32,6 +32,14 @@ abstract class StudioListPanel extends StudioWindow {
         return addRenderableWidget(new StudioActionButton(x, y, w, label, false, ignored -> action.run()));
     }
 
+    final void confirmAction(Component title, Component detail, Component accept, Runnable action) {
+        var client = minecraft;
+        client.gui.setScreen(new StudioConfirmation(title, detail, accept, MusicText.tr("gui.cancel"), confirmed -> {
+            client.gui.setScreen(this);
+            if (confirmed) action.run();
+        }, () -> {}));
+    }
+
     boolean loading() { return request != null; }
 
     <T> void load(Work<T> work, Consumer<T> success, Consumer<Exception> failure) {
@@ -44,7 +52,8 @@ abstract class StudioListPanel extends StudioWindow {
                 T value = work.run();
                 completed = () -> success.accept(value);
             } catch (InterruptedException e) {
-                return;
+                Thread.currentThread().interrupt();
+                completed = () -> failure.accept(e);
             } catch (IOException | RuntimeException e) {
                 completed = () -> failure.accept(e);
             }
@@ -59,13 +68,16 @@ abstract class StudioListPanel extends StudioWindow {
         request.start();
     }
 
-    private void cancelRequest() {
+    final void cancelRequest() {
         if (request != null) request.interrupt();
         request = null;
     }
 
     @Override public void removed() { cancelRequest(); }
-    @Override public void onClose() { dismiss(() -> minecraft.gui.setScreen(parent)); }
+    @Override public void onClose() {
+        cancelRequest(); // Invalidate queued completions before the closing animation starts.
+        dismiss(() -> minecraft.gui.setScreen(parent));
+    }
     @Override protected final void extractWindow(GuiGraphicsExtractor g, int mx, int my, float delta) {
         StudioSkin.window(g, left - 14, top, span + 28, bottom - top);
         g.fill(left, bottom - 34, left + span, bottom - 33, StudioSkin.modulate(StudioPalette.SEPARATOR));

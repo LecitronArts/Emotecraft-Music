@@ -140,6 +140,13 @@ final class SstvHistoryScreen extends StudioListPanel {
     }
 
     @Override protected boolean handleKey(KeyEvent event) {
+        int target = StudioNavigation.target(event.key(), offset, rows.size(),
+                Math.max(0, entries.size() - pageSize()), false);
+        if (target >= 0) { scroll(target - offset); return true; }
+        if (event.hasControlDownWithQuirk() && event.key() == InputConstants.KEY_S) {
+            if (save.active) save();
+            return true;
+        }
         if (event.key() == InputConstants.KEY_DELETE) {
             deleteSelected();
             return true;
@@ -150,6 +157,22 @@ final class SstvHistoryScreen extends StudioListPanel {
     private void deleteSelected() {
         if (!delete.active) return;
         var entry = selected;
+        var client = minecraft;
+        var detail = entry.file() == null ? label("history_remove_cached", entry.reception().sender())
+                : label("history_remove_file", entry.file().getFileName().toString());
+        client.gui.setScreen(new StudioConfirmation(label("history_delete"), detail, label("history_delete"),
+                MusicText.tr("gui.cancel"), confirmed -> {
+                    client.gui.setScreen(this);
+                    if (!entries.contains(entry)) return;
+                    if (!confirmed) { select(entry); return; }
+                    selected = entry;
+                    updateControls();
+                    if (delete.active) removeEntry(entry);
+                    else select(entry);
+                }, () -> {}));
+    }
+
+    private void removeEntry(SstvHistory.Entry entry) {
         if (entry.reception() != null) {
             SstvTransfer.deleteCachedReception(entry.reception().id());
             setStatus(null, false);
@@ -237,6 +260,7 @@ final class SstvHistoryScreen extends StudioListPanel {
     @Override public void removed() {
         image.release(minecraft);
         selected = null;
+        scanning = false;
         super.removed();
     }
 }

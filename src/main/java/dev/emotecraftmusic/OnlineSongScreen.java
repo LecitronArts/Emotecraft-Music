@@ -2,6 +2,8 @@ package dev.emotecraftmusic;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -181,6 +183,24 @@ final class OnlineSongScreen extends StudioListPanel {
             lyricView.update(playback, playback == null ? 0 : music.hud().lyricOffset(playback.source()), busy);
             follow.active = follow.visible = lyricView.canFollow() && !lyricView.following();
         }
+    }
+
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (lyricView != null) {
+            if (event.isEscape() && lyricView.canFollow() && !lyricView.following()) {
+                lyricView.resume();
+                return true;
+            }
+            if (event.key() == InputConstants.KEY_PAGEUP || event.key() == InputConstants.KEY_PAGEDOWN) {
+                lyricView.scrollBy((event.key() == InputConstants.KEY_PAGEUP ? -1 : 1) * Math.max(29, lyricHeight - 17));
+                return true;
+            }
+        }
+        if (event.key() == InputConstants.KEY_SPACE && (getFocused() == null || getFocused() == lyricView)) {
+            if (play.active) toggle();
+            return true;
+        }
+        return super.handleKey(event);
     }
 
     @Override protected boolean scrollWindow(double mx, double my, double sx, double sy) {

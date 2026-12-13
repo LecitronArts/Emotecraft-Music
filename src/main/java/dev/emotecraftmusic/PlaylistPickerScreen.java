@@ -27,6 +27,8 @@ final class PlaylistPickerScreen extends StudioListPanel {
         button(tr("gui.cancel"), left, bottom - 29, 70, this::onClose);
     }
 
+    @Override public void onClose() { if (!panel.savingPick()) super.onClose(); }
+
     @Override protected boolean scrollWindow(double x, double y, double sx, double sy) {
         return panel.scroll(x, y, sy) || super.scrollWindow(x, y, sx, sy);
     }

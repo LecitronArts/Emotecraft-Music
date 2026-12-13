@@ -37,7 +37,7 @@ if (process.env.EMUSIC_NETEASE_TEST) {
         if (searches > 2) throw new Error('retry budget exceeded');
         throw {status: 502, body: {code: 502, msg: 'timeout of 6500ms exceeded'}};
       }
-      return {body: {code: 200, result: {songs: [{id: 123, name: 'Recovered'}]}}};
+      return {body: {code: 200, result: {songCount: 2, songs: [{id: 123 + data.offset, name: 'Recovered'}]}}};
     }
     if (uri === '/api/login/qrcode/client/login' && process.env.EMUSIC_NETEASE_SCENARIO === 'timeout') {
       if (++searches > 1) throw new Error('QR poll was retried');
@@ -70,8 +70,13 @@ if (process.env.EMUSIC_NETEASE_TEST) {
   const profile = call({action: 'account', session: poll.token});
   assert.equal(profile.result?.uid, '123', 'confirmed QR must lead to an authenticated profile request');
   assert.equal(poll.token.split(';').filter(pair => pair.startsWith('MUSIC_U=')).length, 1, 'only one auth cookie survives');
-  const search = {action: 'search', value: 'fixture'};
-  assert.equal(call(search, 'recover').result?.[0]?.name, 'Recovered');
+  const search = {action: 'search', value: 'fixture', offset: 0};
+  const first = call(search, 'recover').result;
+  assert.equal(first.rows[0].name, 'Recovered');
+  assert.equal(first.next, 1);
+  const last = call({...search, offset: first.next}, 'recover').result;
+  assert.equal(last.rows[0].songId, '124');
+  assert.equal(last.next, -1);
   assert.deepEqual(call(search, 'timeout'), {error: 'timeout'});
   assert.deepEqual(call(search, 'expired'), {error: 'expired'});
   assert.deepEqual(call({action: 'qr-check', value: 'confirmed-fixture'}, 'timeout'), {error: 'timeout'});

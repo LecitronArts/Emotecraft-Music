@@ -79,6 +79,12 @@ final class MusicScreen extends StudioWindow {
         String keywords = "", submitted = "";
         List<TrackSource> results = List.of();
         boolean searching;
+        int nextCursor = -1;
+        int savedOffset;
+
+        boolean canSubmit() {
+            return !keywords.isBlank() && (!searching || !keywords.strip().equals(submitted));
+        }
         long revision;
         Component error;
     }
@@ -244,7 +250,7 @@ final class MusicScreen extends StudioWindow {
                         refreshSuggestions();
                         update();
                     }
-                    case LINK -> link = value;
+                    case LINK -> { link = value; update(); }
                     default -> { }
                 }
             });
@@ -400,6 +406,7 @@ final class MusicScreen extends StudioWindow {
     private void clearSourceResults() {
         customSearch.revision++;
         customSearch.searching = false;
+        customSearch.nextCursor = -1;
         customSearch.submitted = "";
         customSearch.error = null;
         customSearch.results = List.of();
@@ -410,7 +417,7 @@ final class MusicScreen extends StudioWindow {
     private void refreshSources() {
         loadingSources = true;
         sourceError = null;
-        if (tab == Tab.SOURCE) filter();
+        if (tab == Tab.SOURCE) update();
         var client = minecraft;
         var backend = music.sources().custom();
         long revision = ++sourceRefreshRevision;
@@ -620,9 +627,11 @@ final class MusicScreen extends StudioWindow {
     }
 
     private void toggleNeteaseSearch() {
+        onlineSearch().savedOffset = offset;
         playlistMode = !playlistMode;
-        offset = tabOffsets[Tab.NETEASE.ordinal()] = 0;
-        trackScroll.snap(0);
+        offset = tabOffsets[Tab.NETEASE.ordinal()] = onlineSearch().savedOffset;
+        trackScroll.snap(offset);
+        dismissSuggestions();
         rebuildWidgets();
     }
 
@@ -631,19 +640,26 @@ final class MusicScreen extends StudioWindow {
         long revision = ++search.revision;
         search.submitted = term;
         search.searching = true;
+        if (search.error != null && status == search.error) { status = null; statusError = false; }
         search.error = null;
-        playlistOffset = remoteOffset;
-        playlistResults = new NeteaseMusic.Page(List.of(), false);
-        offset = tabOffsets[Tab.NETEASE.ordinal()] = 0;
-        trackScroll.snap(0);
         filter();
         var client = minecraft;
         CustomMusicSourceScreen.runAsync(client, () -> music.sources().netease().searchPlaylists(term, remoteOffset),
                 (loaded, failure) -> {
                     if (search.revision != revision) return;
                     search.searching = false;
-                    if (failure == null) playlistResults = loaded;
-                    else search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
+                    if (failure == null) {
+                        playlistOffset = remoteOffset;
+                        playlistResults = loaded;
+                        search.savedOffset = 0;
+                        if (playlistMode) {
+                            tabOffsets[Tab.NETEASE.ordinal()] = 0;
+                            if (showingPlaylists()) { offset = 0; trackScroll.snap(0); }
+                        }
+                    } else {
+                        search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
+                        if (showingPlaylists() && resultCount() > 0 && layout.compactHeight()) report(search.error, true);
+                    }
                     if (client.gui.screen() == this && showingPlaylists()) {
                         listChanged = System.nanoTime();
                         filter();
@@ -657,32 +673,67 @@ final class MusicScreen extends StudioWindow {
         OnlineSearch search = onlineSearch();
         String term = search.keywords.strip();
         var source = builtIn ? null : activeSource();
-        if (term.isEmpty() || search.searching || (builtIn ? !NeteaseMusic.supported()
+        if (!search.canSubmit() || (builtIn ? !NeteaseMusic.supported()
                 : loadingSources || source == null || !source.canSearch())) return;
         music.recordSearch(builtIn, term);
         dismissSuggestions();
         if (showingPlaylists()) {
+            playlistResults = new NeteaseMusic.Page(List.of(), false);
+            playlistOffset = offset = 0;
+            trackScroll.snap(0);
             loadPlaylistPage(term, 0);
             return;
         }
-        long revision = ++search.revision;
+        boolean imported = tab == Tab.SOURCE && lastPlaylist != null && search.results == lastPlaylist.tracks();
         search.submitted = term;
-        search.searching = true;
-        search.error = null;
         search.results = List.of();
-        offset = 0;
-        tabOffsets[requested.ordinal()] = 0;
+        search.nextCursor = -1;
+        offset = tabOffsets[requested.ordinal()] = 0;
+        trackScroll.snap(0);
+        if (imported) rebuildWidgets(); // Remove the old playlist's play button.
+        loadSongs(0, 0);
+    }
+
+    private String displayedCount() {
+        return filtered.size() + ((tab == Tab.LOCAL && truncated) || hasMoreSongs() ? "+" : "");
+    }
+
+    private boolean hasMoreSongs() {
+        return onlineTab() && !showingPlaylists() && onlineSearch().nextCursor >= 0
+                && (tab != Tab.SOURCE || !loadingSources && activeSource() != null);
+    }
+
+    private void loadSongs(int cursor, int advance) {
+        var requested = tab;
+        var search = onlineSearch();
+        var term = search.submitted;
+        var source = requested == Tab.SOURCE ? activeSource() : null;
+        int origin = offset;
+        long revision = ++search.revision;
+        search.searching = true;
+        if (search.error != null && status == search.error) { status = null; statusError = false; }
+        search.error = null;
         filter();
         var client = minecraft;
         CustomMusicSourceScreen.runAsync(client,
-                () -> builtIn ? music.sources().netease().search(term) : music.sources().search(term, source.id()),
+                () -> requested == Tab.NETEASE ? music.sources().netease().searchPage(term, cursor)
+                        : music.sources().custom().searchPage(term, source.id(), cursor),
                 (loaded, failure) -> {
                     if (search.revision != revision) return;
                     search.searching = false;
-                    search.results = failure == null ? List.copyOf(loaded) : List.of();
-                    search.error = failure == null ? null : MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
-                    if (client.gui.screen() == this && tab == requested && !showingPlaylists()) {
-                        listChanged = System.nanoTime();
+                    boolean visible = client.gui.screen() == this && tab == requested && !showingPlaylists();
+                    if (failure == null) {
+                        var merged = new SongPage(search.results, cursor).append(loaded);
+                        search.results = merged.rows();
+                        search.nextCursor = merged.next();
+                        // Do not pull the user back down if they scrolled away during the request.
+                        if (visible && offset == origin) offset += advance;
+                    } else {
+                        search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
+                        if (visible && cursor > 0 && layout.compactHeight()) report(search.error, true);
+                    }
+                    if (visible) {
+                        if (cursor == 0) listChanged = System.nanoTime();
                         filter();
                     }
                 });
@@ -753,7 +804,7 @@ final class MusicScreen extends StudioWindow {
         String needle = query.strip().toLowerCase(Locale.ROOT);
         List<TrackSource> tracks = switch (tab) {
             case LOCAL -> library.stream().filter(id -> id.toLowerCase(Locale.ROOT).contains(needle)).map(TrackSource::library).toList();
-            case SOURCE -> loadingSources ? List.of() : customSearch.results;
+            case SOURCE -> customSearch.results;
             case NETEASE -> showingPlaylists() ? List.of() : neteaseSearch.results;
             case LINK, QUEUE -> List.of();
             case HISTORY -> music.history().entries().stream().map(PlaybackHistory.Entry::source).toList();
@@ -764,7 +815,14 @@ final class MusicScreen extends StudioWindow {
         positionTrackRows();
     }
 
-    private void page(int direction) {
+    private void page(int direction) { scroll(direction * trackPageSize); }
+
+    private void scroll(int tracks) {
+        int direction = Integer.signum(tracks);
+        if (tracks > 0 && offset == StudioLayout.maxOffset(resultCount(), trackPageSize) && hasMoreSongs()) {
+            if (!onlineSearch().searching) loadSongs(onlineSearch().nextCursor, tracks);
+            return;
+        }
         if (showingPlaylists() && !playlistSearch.searching) {
             int last = StudioLayout.maxOffset(resultCount(), trackPageSize);
             if ((direction < 0 && offset == 0 && playlistOffset > 0) ||
@@ -773,10 +831,6 @@ final class MusicScreen extends StudioWindow {
                 return;
             }
         }
-        scroll(direction * trackPageSize);
-    }
-
-    private void scroll(int tracks) {
         offset += tracks;
         update();
     }
@@ -790,9 +844,9 @@ final class MusicScreen extends StudioWindow {
         boolean canStart = !music.busy();
         boolean remotePrevious = showingPlaylists() && !playlistSearch.searching && playlistOffset > 0;
         boolean remoteNext = showingPlaylists() && !playlistSearch.searching && playlistResults.more();
-        previous.visible = next.visible = last > 0 || remotePrevious || remoteNext;
+        previous.visible = next.visible = last > 0 || remotePrevious || remoteNext || hasMoreSongs();
         previous.active = offset > 0 || remotePrevious;
-        next.active = offset < last || remoteNext;
+        next.active = offset < last || remoteNext || (hasMoreSongs() && !onlineSearch().searching);
         if (tab == Tab.QUEUE) {
             if (showingLocalPlaylists) playlistsPanel.tick();
             else queuePanel.tick();
@@ -816,11 +870,11 @@ final class MusicScreen extends StudioWindow {
         }
         if (submit != null) {
             if (onlineTab())
-                submit.setMessage(onlineSearch().searching ? tr("emotecraft_music.studio.searching") : tab.action);
+                submit.setMessage(onlineSearch().searching && !onlineSearch().canSubmit() ? tr("emotecraft_music.studio.searching") : tab.action);
             submit.active = switch (tab) {
                 case LOCAL -> canStart && !picking;
-                case SOURCE -> !loadingSources && !customSearch.searching && !customSearch.keywords.isBlank();
-                case NETEASE -> NeteaseMusic.supported() && !onlineSearch().searching && !onlineSearch().keywords.isBlank();
+                case SOURCE -> !loadingSources && customSearch.canSubmit();
+                case NETEASE -> NeteaseMusic.supported() && onlineSearch().canSubmit();
                 case LINK -> !link.isBlank() && canStart;
                 case HISTORY -> !filtered.isEmpty();
                 case QUEUE -> false;
@@ -847,7 +901,7 @@ final class MusicScreen extends StudioWindow {
             row.visible = index < resultCount() && top < trackViewportBottom() && top + row.getHeight() > rowY;
             rowActions.get(i).visible = row.visible && !showingPlaylists();
             row.followedByRow = top + rowStride < trackViewportBottom() && index + 1 < resultCount();
-            row.active = canStart && row.visible;
+            row.active = row.visible && (canStart || showingPlaylists() || filtered.get(index).isOnlineSong());
             if (showingPlaylists()) {
                 var entry = row.visible ? playlistResults.rows().get(index) : null;
                 if (!java.util.Objects.equals(entry, row.playlist)) {
@@ -1019,6 +1073,14 @@ final class MusicScreen extends StudioWindow {
             }
             return true;
         }
+        if (input != null && event.hasControlDownWithQuirk() && event.key() == InputConstants.KEY_F) {
+            setInitialFocus(input);
+            if (onlineTab()) {
+                suggestionsDismissed = false;
+                refreshSuggestions();
+            }
+            return true;
+        }
         if (suggestionsVisible()) {
             if (event.isEscape()) {
                 dismissSuggestions();
@@ -1040,6 +1102,10 @@ final class MusicScreen extends StudioWindow {
                 return true;
             }
         }
+        if (input != null && input.isFocused() && event.isEscape()) {
+            setFocused(null);
+            return true;
+        }
         if (input != null && input.isFocused()
                 && event.isConfirmation()
                 && tab != Tab.LOCAL && submit != null && submit.active) {
@@ -1055,6 +1121,18 @@ final class MusicScreen extends StudioWindow {
             confirmingClear = false;
             update();
             setInitialFocus(submit);
+            return true;
+        }
+        if (trackPageSize > 0 && next.visible && (input == null || !input.isFocused())
+                && (event.key() == InputConstants.KEY_HOME || event.key() == InputConstants.KEY_END)) {
+            offset = event.key() == InputConstants.KEY_HOME ? 0 : StudioLayout.maxOffset(resultCount(), trackPageSize);
+            update();
+            return true;
+        }
+        if (trackPageSize > 0 && next.visible && (event.key() == InputConstants.KEY_PAGEUP
+                || event.key() == InputConstants.KEY_PAGEDOWN)) {
+            dismissSuggestions();
+            page(event.key() == InputConstants.KEY_PAGEUP ? -1 : 1);
             return true;
         }
         if (tab == Tab.LOCAL && event.keycode() == InputConstants.KEYCODE_F5) {
@@ -1075,6 +1153,7 @@ final class MusicScreen extends StudioWindow {
         if (tab == Tab.QUEUE && (showingLocalPlaylists ? playlistsPanel.scroll(mx, my, scrollY)
                 : queuePanel.scroll(mx, my, scrollY))) return true;
         if (scrollY != 0 && mx >= bodyX && mx < bodyX + bodyWidth && my >= rowY && my < trackViewportBottom() && next.visible) {
+            dismissSuggestions();
             scroll(scrollY < 0 ? 1 : -1);
             return true;
         }
@@ -1192,11 +1271,11 @@ final class MusicScreen extends StudioWindow {
                     confirmingClear ? ERROR : MUTED, (confirmingClear ? cancelClear.getX() : submit.getX()) - bodyX - 8);
         }
         if (!layout.compactHeight() && tab == Tab.SOURCE && !filtered.isEmpty() && !customSearch.submitted.isEmpty()) {
-            text(g, tr("emotecraft_music.studio.tracks", filtered.size()), bodyX + CONTENT_TEXT_INSET,
+            text(g, tr("emotecraft_music.studio.tracks", displayedCount()), bodyX + CONTENT_TEXT_INSET,
                     rowY - 6, MUTED, bodyWidth - CONTENT_TEXT_INSET, StudioNanoVG.SMALL);
         } else if (!layout.compactHeight() && tab != Tab.SOURCE && tab != Tab.LINK && resultCount() > 0 && !rows.isEmpty()) {
             Component count = showingPlaylists() ? NeteaseAccountScreen.label("item_range", playlistOffset + 1, playlistOffset + resultCount())
-                    : tr("emotecraft_music.studio.tracks", filtered.size() + (tab == Tab.LOCAL && truncated ? "+" : ""));
+                    : tr("emotecraft_music.studio.tracks", displayedCount());
             text(g, count, bodyX + CONTENT_TEXT_INSET, rowY - 6, MUTED, bodyWidth, StudioNanoVG.SMALL);
         }
         if (resultCount() == 0 && onlineTab()) {
@@ -1223,9 +1302,12 @@ final class MusicScreen extends StudioWindow {
         if (resultCount() > 0 && next.visible) {
             Component range = showingPlaylists()
                     ? NeteaseAccountScreen.label("item_range", playlistOffset + offset + 1, playlistOffset + Math.min(offset + trackPageSize, resultCount()))
-                    : tr("emotecraft_music.studio.page_range", offset + 1, Math.min(offset + trackPageSize, resultCount()), resultCount());
+                    : tr("emotecraft_music.studio.page_range", offset + 1, Math.min(offset + trackPageSize, resultCount()), displayedCount());
+            boolean failed = onlineTab() && onlineSearch().error != null;
+            if (failed) range = onlineSearch().error;
+            else if (onlineTab() && onlineSearch().searching) range = tr("emotecraft_music.studio.searching");
             if (!layout.compactHeight()) text(g, range,
-                    bodyX + CONTENT_TEXT_INSET, pagerY + CONTROL_HEIGHT / 2f, MUTED, bodyWidth - 58);
+                    bodyX + CONTENT_TEXT_INSET, pagerY + CONTROL_HEIGHT / 2f, failed ? ERROR : MUTED, bodyWidth - 58);
             if (StudioLayout.maxOffset(resultCount(), trackPageSize) == 0) return;
             int trackHeight = trackPageSize * rowStride - 3;
             int thumb = Math.min(trackHeight, Math.max(8, trackHeight * trackPageSize / resultCount()));
@@ -1421,15 +1503,27 @@ final class MusicScreen extends StudioWindow {
             }
             return true;
         }
-        boolean onSearch = onlineTab() && input != null && event.x() >= suggestionX()
+        boolean onSearch = input != null && event.x() >= suggestionX()
                 && event.x() < suggestionX() + suggestionWidth() && event.y() >= searchY && event.y() < searchY + CONTROL_HEIGHT;
         if (onSearch && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-            suggestionsDismissed = false;
-            refreshSuggestions();
+            if (onlineTab()) {
+                suggestionsDismissed = false;
+                refreshSuggestions();
+            }
             if (!super.clickWindow(event, doubleClick)) setInitialFocus(input);
             return true;
         }
         if (!onSearch) dismissSuggestions();
+        if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT && !showingPlaylists()
+                && event.y() >= rowY && event.y() < trackViewportBottom()) {
+            for (int i = 0; i < rows.size(); i++) {
+                int index = firstTrackRow + i;
+                if (index < filtered.size() && rows.get(i).isMouseOver(event.x(), event.y())) {
+                    openActions(filtered.get(index));
+                    return true;
+                }
+            }
+        }
         if (trackPageSize > 0 && (event.y() < rowY || event.y() >= trackViewportBottom())) {
             for (var row : rows) if (row.isMouseOver(event.x(), event.y())) return true;
             for (var action : rowActions) if (action.isMouseOver(event.x(), event.y())) return true;

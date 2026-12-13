@@ -12,7 +12,6 @@ import static dev.emotecraftmusic.MusicText.tr;
 import static dev.emotecraftmusic.StudioLayout.CONTROL_HEIGHT;
 
 final class CustomMusicSourceUrlScreen extends StudioWindow {
-    private static final int KEY_ENTER = 257, KEY_KP_ENTER = 335;
     private final CustomMusicSourceScreen parent;
     private final Consumer<String> importUrl;
     private EditBox url;
@@ -34,6 +33,7 @@ final class CustomMusicSourceUrlScreen extends StudioWindow {
         url = addRenderableWidget(new EditBox(new StudioInputFont(font), left + 21,
                 fieldY + CONTROL_HEIGHT / 2 - StudioInputFont.CENTER_OFFSET, Math.max(1, span - 42), 13, label("import_url")));
         url.setMaxLength(4096);
+        fieldPadding(url, 9);
         url.setBordered(false);
         url.setTextShadow(false);
         url.setTextColor(StudioPalette.LABEL);
@@ -59,11 +59,12 @@ final class CustomMusicSourceUrlScreen extends StudioWindow {
     }
 
     private void submit() {
-        if (valid(draft)) dismiss(() -> importUrl.accept(draft.strip()));
+        String address = draft.strip();
+        if (valid(address)) dismiss(() -> importUrl.accept(address));
     }
 
     @Override protected boolean handleKey(KeyEvent event) {
-        if (url.isFocused() && (event.key() == KEY_ENTER || event.key() == KEY_KP_ENTER)) {
+        if (url.isFocused() && event.isConfirmation()) {
             submit();
             return true;
         }

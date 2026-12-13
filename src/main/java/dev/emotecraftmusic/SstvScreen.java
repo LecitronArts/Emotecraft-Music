@@ -50,6 +50,7 @@ final class SstvScreen extends StudioListPanel {
         link = addRenderableWidget(new EditBox(new StudioInputFont(font), linkX + 8,
                 linkY + CONTROL_HEIGHT / 2 - StudioInputFont.CENTER_OFFSET, Math.max(1, linkWidth - 16), 13, hint));
         link.setMaxLength(4096);
+        fieldPadding(link, 8);
         link.setBordered(false);
         link.setTextShadow(false);
         link.setTextColor(StudioPalette.LABEL);

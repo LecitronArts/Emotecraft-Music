@@ -22,13 +22,17 @@ public final class SstvSmoke {
 
     private static void validateSendClock() {
         final int playable = 48_000;
-        var stopped = new SstvTransfer.SendClock();
+        var stopped = new SstvTransfer.SendClock(playable);
         require(stopped.tick(true, true, false, false, 24_000, playable) == SstvTransfer.Phase.SENDING,
                 "An active SSTV send keeps the playback slot");
         require(stopped.tick(true, false, false, false, 24_000, playable) == SstvTransfer.Phase.INTERRUPTED,
                 "A stopped emote must free the playback slot even if its animation is still cached");
 
-        var stalled = new SstvTransfer.SendClock();
+        var ending = new SstvTransfer.SendClock(playable);
+        ending.tick(true, true, false, false, playable - SstvRobot36.RATE / 20, playable);
+        require(ending.tick(false, false, false, false, 0, playable) == SstvTransfer.Phase.COMPLETE,
+                "Clearing the animation on the final tick retains local playback progress");
+        var stalled = new SstvTransfer.SendClock(playable);
         for (int tick = 0; tick < 200; tick++) {
             require(stalled.tick(true, true, true, false, 24_000, playable) == SstvTransfer.Phase.SENDING,
                     "Pausing the client must not interrupt transmission");
@@ -38,8 +42,27 @@ public final class SstvSmoke {
             phase = stalled.tick(true, true, false, true, 24_000, playable);
         }
         require(phase == SstvTransfer.Phase.INTERRUPTED, "A stalled emote clock must free the playback slot");
-        require(new SstvTransfer.SendClock().tick(true, true, false, false, playable, playable)
+        require(new SstvTransfer.SendClock(playable).tick(true, true, false, false, playable, playable)
                 == SstvTransfer.Phase.COMPLETE, "Reaching the last sample completes the send");
+    }
+
+    private static void checkImageTail(String mode, int end, int playable) {
+        int tick = SstvRobot36.RATE / 20;
+        System.out.printf("%s: image end %d, playable %d, tail %.2f ms%n", mode, end, playable, (playable - end) / 48.0);
+        require(playable > end + tick, "Fixture includes an audio tail beyond the image");
+        var cached = new SstvTransfer.SendClock(end);
+        cached.tick(true, true, false, false, end - 2L * tick, playable);
+        require(cached.tick(true, false, false, false, end, playable) == SstvTransfer.Phase.COMPLETE,
+                "Cached animation retains final sample when playback stops");
+        var early = new SstvTransfer.SendClock(end);
+        early.tick(true, true, false, false, end - tick - 1, playable);
+        require(early.tick(false, false, false, false, playable, playable) == SstvTransfer.Phase.INTERRUPTED,
+                "Do not use a replacement animation's clock");
+        var clock = new SstvTransfer.SendClock(end);
+        require(clock.tick(true, true, false, false, end, playable) == SstvTransfer.Phase.SENDING,
+                "Keep playing the tail while the emote is active");
+        require(clock.tick(false, false, false, false, 0, playable) == SstvTransfer.Phase.COMPLETE,
+                "Clearing an emote during the audio tail must not interrupt a complete image");
     }
 
     public static void main(String[] args) throws Exception {
@@ -66,6 +89,17 @@ public final class SstvSmoke {
             var detectedPcm = SstvTransfer.detectImage(pcm);
             require(detectedPcm != null && detectedPcm.robot() != null && detectedPcm.digital() == null,
                     "Shared receiver selects Robot 36 for PCM");
+            long endSample = decoded.startSample() + (long) decoded.lines() * SstvRobot36.LINE;
+            checkImageTail("Robot PCM", (int) endSample, pcm.length);
+            long lastTick = endSample - SstvRobot36.RATE / 20;
+            var initial = SstvTransfer.beginReception(4, "Remote", detectedPcm, false);
+            var nearEnd = SstvTransfer.advanceReception(initial, detectedPcm, lastTick, false);
+            require(nearEnd.lines() == decoded.lines() - 2 && !nearEnd.complete(), "Wait for the final Robot pair");
+            var finalPair = SstvTransfer.advanceReception(nearEnd, detectedPcm, lastTick, true);
+            require(finalPair.complete() && finalPair.progress() == 1 && finalPair.lines() == decoded.lines(),
+                    "Animation cleared on the last tick must finish Robot reception");
+            require(SstvTransfer.advanceReception(nearEnd, detectedPcm, lastTick - 1, true).interrupted(),
+                    "An earlier stop must not reveal the final Robot pair");
             checkPng(decoded);
             checkScanProgress(decoded.startSample());
             for (int prefix : new int[]{1, 47, 83, 137, 24_239}) {
@@ -93,6 +127,7 @@ public final class SstvSmoke {
                 require(detected != null && detected.robot() != null && detected.digital() == null,
                         "Shared receiver selects Robot 36 through Emotecraft Opus");
                 var received = detected.robot();
+                checkImageTail("Robot Opus", received.startSample() + received.lines() * SstvRobot36.LINE, sound.playable());
                 checkImage(received, 27);
                 var localAudio = SstvTransfer.detectImage(preview.audio().pcm().samples());
                 require(localAudio != null && localAudio.robot() != null && localAudio.digital() == null,
@@ -172,6 +207,7 @@ public final class SstvSmoke {
     private static void checkProgressiveImage(short[] pcm, SstvDigitalImage.Result expected) throws Exception {
         class Receiver implements SstvOfdm.StripListener {
             SstvDigitalImage.ProgressiveImage progress;
+            SstvDigitalImage.Result beforeLastStrip;
             SstvTransfer.Reception reception;
             int strips;
 
@@ -181,6 +217,11 @@ public final class SstvSmoke {
                     progress = new SstvDigitalImage.ProgressiveImage(layout);
                     reception = SstvTransfer.beginReception(1, "Remote",
                             new SstvTransfer.DetectedImage(null, progress.result()), false);
+                }
+                if (index == layout.endSamples().length - 1) {
+                    var partial = progress.result();
+                    beforeLastStrip = new SstvDigitalImage.Result(partial.image(), partial.endSamples(),
+                            partial.stripRows().clone(), false);
                 }
                 progress.accept(index, SstvDigitalImage.readStrip(bytes));
                 var result = progress.result();
@@ -198,6 +239,22 @@ public final class SstvSmoke {
         require(SstvOfdm.decode(pcm, receiver) != null && receiver.reception.complete()
                         && Arrays.equals(receiver.reception.argb(), expected.image().argb()),
                 "Progressive reception reaches the same verified image as batch decoding");
+
+        var initial = SstvTransfer.beginReception(2, "Remote", new SstvTransfer.DetectedImage(null, expected), false);
+        long lastTick = expected.endSample() - SstvRobot36.RATE / 20;
+        var nearEnd = SstvTransfer.advanceDigitalReception(initial, expected, lastTick, false, true);
+        require(nearEnd.progress() > 0.98f && nearEnd.progress() < 1 && !nearEnd.complete(),
+                "Playback is near the end but still active");
+        var pending = SstvTransfer.advanceDigitalReception(nearEnd, receiver.beforeLastStrip, lastTick, true, false);
+        require(!pending.interrupted() && !pending.complete(), "Wait for the last strip's decode result at the end of playback");
+        var failed = SstvTransfer.advanceDigitalReception(pending, receiver.beforeLastStrip, lastTick, true, true);
+        require(failed.interrupted() && !failed.complete() && failed.lines() < failed.height(),
+                "A failed final strip cannot complete reception");
+        var stoppedEarly = SstvTransfer.advanceDigitalReception(initial, expected, lastTick - 1, true, true);
+        require(stoppedEarly.interrupted() && !stoppedEarly.complete(), "A stop before the final tick still interrupts reception");
+        var finished = SstvTransfer.advanceDigitalReception(pending, expected, lastTick, true, true);
+        require(finished.complete() && !finished.interrupted() && finished.progress() == 1 && finished.lines() == finished.height(),
+                "A verified OFDM image must complete if the emote ends between the last client tick and the payload end");
     }
 
     private static void checkDigital(String[] args) throws Exception {
@@ -261,12 +318,14 @@ public final class SstvSmoke {
             SstvOfdm.writeWave(encoded, wave);
             short[] pcm;
             short[] playbackPcm;
+            int playable;
             if (args.length == 0) {
                 var wav = ByteBuffer.wrap(Files.readAllBytes(wave), 44, (int) Files.size(wave) - 44)
                         .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
                 pcm = new short[wav.remaining()];
                 wav.get(pcm);
                 playbackPcm = pcm;
+                playable = pcm.length;
             } else {
                 SstvTransfer.encodeOpus(args[0], wave, opus);
                 var tracks = new MusicTracks(wave.getParent());
@@ -278,12 +337,14 @@ public final class SstvSmoke {
                 var listener = MusicSmoke.roundTrip(downlink, PacketBound.CLIENT);
                 var sound = MusicTracks.sound(listener.data.emoteData);
                 pcm = PreparedMusic.awaitDecoded(sound::decoded).samples();
+                playable = sound.playable();
             }
             var detected = SstvTransfer.detectImage(pcm);
             require(detected != null && detected.robot() == null && detected.digital() != null,
                     "Shared receiver selects OFDM for a digital image");
             var digital = detected.digital();
             checkProgressiveImage(pcm, digital);
+            checkImageTail("OFDM", digital.endSample(), playable);
             var preview = digital.image();
             require(digital.complete(), "Shared receiver recovers every OFDM strip");
             require(preview.width() == 2048 && preview.height() == 1024, "Compressible photo keeps its 2048 px edge");

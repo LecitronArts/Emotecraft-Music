@@ -69,6 +69,7 @@ final class SstvTransfer {
     private static final String KEY = "emotecraft_music.sstv.";
     private static final int MAX_BYTES = 32 * 1024 * 1024;
     private static final int DOWNLOAD_TIMEOUT_SECONDS = 15;
+    private static final int SAMPLES_PER_TICK = SstvRobot36.RATE / 20;
     private static final long MAX_PIXELS = 40_000_000;
     private static final java.util.concurrent.ExecutorService ENCODER = Executors.newSingleThreadExecutor(
             Thread.ofVirtual().name("emotecraft-sstv-encode").factory());
@@ -93,25 +94,35 @@ final class SstvTransfer {
         PreparedMusic prepared;
         DetectedImage localImage;
         long deadline;
-        final SendClock clock = new SendClock();
+        final SendClock clock;
 
         Send(LocalPlayer player, Level world, Preview preview) {
             this.player = player;
             this.world = world;
             this.startSample = preview.startSample();
             this.digital = preview.digital();
+            clock = new SendClock(digital == null ? robotEnd(startSample) : digital.endSample());
         }
     }
 
     static final class SendClock {
         private static final int MAX_STALLED_TICKS = 100;
+        private final int imageEnd;
         private boolean started;
         private long lastSample = -1;
         private int stalledTicks;
 
+        SendClock(int imageEnd) { this.imageEnd = imageEnd; }
+
         Phase tick(boolean current, boolean playing, boolean paused, boolean startExpired, long played, int playable) {
-            if (current && played >= playable) return Phase.COMPLETE;
+            if (current && played >= playable) {
+                lastSample = played;
+                return Phase.COMPLETE;
+            }
+            // Keep the audio guard while playing. Once stopped, only image samples matter.
             if (!current || !playing) {
+                if (current) lastSample = Math.max(lastSample, played);
+                if (started && reachedEnd(lastSample, imageEnd, true)) return Phase.COMPLETE;
                 return started || startExpired ? Phase.INTERRUPTED : Phase.SENDING;
             }
             started = true;
@@ -119,7 +130,7 @@ final class SstvTransfer {
                 lastSample = played;
                 stalledTicks = 0;
             } else if (!paused && ++stalledTicks >= MAX_STALLED_TICKS) {
-                return Phase.INTERRUPTED;
+                return lastSample >= imageEnd ? Phase.COMPLETE : Phase.INTERRUPTED;
             }
             return Phase.SENDING;
         }
@@ -243,7 +254,7 @@ final class SstvTransfer {
         int lines = phase == Phase.COMPLETE ? transmission.height() : transmission.lines();
         transmission = transmission.withProgress(phase, progress, lines);
         if (outgoing.localImage != null && localReceived != null) {
-            localReceived = advanceReception(localReceived, outgoing.localImage, 0, true);
+            localReceived = advanceReception(localReceived, outgoing.localImage, outgoing.clock.lastSample, true);
         }
         outgoing = null;
     }
@@ -280,7 +291,7 @@ final class SstvTransfer {
             return;
         }
         if (!current) return;
-        float fraction = played / (float) sound.playable();
+        float fraction = Math.clamp(played / (float) request.clock.imageEnd, 0, 1);
         if (request.digital != null) {
             int rows = Math.max(transmission.lines(), request.digital.visibleRows(played));
             transmission = transmission.withProgress(Phase.SENDING, Math.max(transmission.progress(), fraction), rows);
@@ -429,8 +440,10 @@ final class SstvTransfer {
     }
 
     static void encodeOpus(String executable, Path wave, Path opus) throws IOException, InterruptedException {
+        // A relayed stop can outrun the remote player's clock. Leave 400 ms of silence
+        // after the modem tail instead of treating missing image samples as received.
         var process = new ProcessBuilder(executable, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", wave.toString(), "-map_metadata", "-1", "-c:a", "libopus", "-application", "audio", "-frame_duration", "20",
+                "-i", wave.toString(), "-map_metadata", "-1", "-af", "apad=pad_dur=0.4", "-c:a", "libopus", "-application", "audio", "-frame_duration", "20",
                 "-b:a", "92k", "-vbr", "off", "-f", "opus", opus.toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
@@ -457,7 +470,7 @@ final class SstvTransfer {
             if (client.level == null || !(client.level.getPlayerByUUID(sender) instanceof RemotePlayer player)
                     || incoming != null) return;
             // A queued emote may start late. Avoid decoding audio that has already fully elapsed.
-            if (initialTick * (SstvRobot36.RATE / 20) >= sound.playable()) return;
+            if (initialTick * SAMPLES_PER_TICK >= sound.playable()) return;
             DETECTOR.execute(() -> {
                 try {
                     var pcm = PreparedMusic.awaitDecoded(sound::decoded).samples();
@@ -532,19 +545,26 @@ final class SstvTransfer {
 
     private static void tickReceive() {
         if (incoming == null) return;
-        var controller = ((IPlayerEntity) incoming.player).emotecraft$getEmote();
-        boolean stopped = incoming.player.isRemoved() || controller.getCurrentAnimationInstance() != incoming.animation;
-        long played = (long) (controller.getAnimationTime() * SstvRobot36.RATE);
+        var player = (IPlayerEntity) incoming.player;
+        var controller = player.emotecraft$getEmote();
+        boolean current = !incoming.player.isRemoved() && controller.getCurrentAnimationInstance() == incoming.animation;
+        // A stopped animation can remain cached. Read its final sample, never a replacement's.
+        if (current) incoming.played = Math.max(incoming.played, (long) (controller.getAnimationTime() * SstvRobot36.RATE));
+        boolean stopped = !current || !player.isPlayingEmote();
         if (incoming.progressive == null) {
-            received = advanceReception(received, incoming.image, played, stopped);
+            received = advanceReception(received, incoming.image, incoming.played, stopped);
         } else {
-            if (!stopped) incoming.played = Math.max(incoming.played, played);
             var digital = incoming.progressive.result();
-            boolean interrupted = stopped && incoming.played < digital.endSample();
-            received = advanceDigitalReception(received, digital, incoming.played, interrupted,
+            received = advanceDigitalReception(received, digital, incoming.played, stopped,
                     incoming.progressive.finished());
         }
         if (received.complete() || received.interrupted()) {
+            if (received.interrupted()) {
+                int end = incoming.progressive != null ? incoming.progressive.result().endSample()
+                        : received.digital() ? incoming.image.digital().endSample() : robotEnd(incoming.image.robot().startSample());
+                LOG.log(System.Logger.Level.WARNING, "SSTV receive interrupted: mode={0}, played={1}, end={2}, rows={3}/{4}, stopped={5}",
+                        received.digital() ? "OFDM" : "Robot36", incoming.played, end, received.lines(), received.height(), stopped);
+            }
             SstvHistory.CLIENT.remember(received);
             incoming = null;
         }
@@ -557,12 +577,21 @@ final class SstvTransfer {
                 false, false, pixels == null ? WIDTH : pixels.width(), pixels == null ? HEIGHT : pixels.height(), 0, digital, local);
     }
 
+    private static int robotEnd(int start) { return start + HEIGHT * SstvRobot36.LINE; }
+
+    // Emotecraft may clear the animation before we observe its last tick.
+    private static boolean reachedEnd(long played, long end, boolean stopped) {
+        return played >= end || (stopped && played > 0 && played >= end - SAMPLES_PER_TICK);
+    }
+
     static Reception advanceReception(Reception reception, DetectedImage image, long played, boolean stopped) {
         if (reception.complete() || reception.interrupted()) return reception;
         if (image.digital() != null) return advanceDigitalReception(reception, image.digital(), played, stopped, true);
         var robot = image.robot();
         int lines = reception.lines();
-        if (!stopped) lines = playedLines(played, robot.startSample(), lines, robot.lines());
+        int end = robotEnd(robot.startSample());
+        if (robot.lines() == HEIGHT && reachedEnd(played, end, stopped)) lines = HEIGHT;
+        else if (!stopped) lines = playedLines(played, robot.startSample(), lines, robot.lines());
         boolean complete = lines == HEIGHT;
         boolean interrupted = !complete && (stopped || lines == robot.lines());
         if (lines == reception.lines() && !complete && !interrupted) return reception;
@@ -572,12 +601,14 @@ final class SstvTransfer {
 
     static Reception advanceDigitalReception(Reception reception, SstvDigitalImage.Result digital,
                                               long played, boolean stopped, boolean finishedDecoding) {
-        boolean atEnd = finishedDecoding && !stopped && played >= digital.endSample();
-        boolean complete = atEnd && digital.complete();
-        boolean interrupted = stopped || (atEnd && !complete);
-        float progress = stopped ? reception.progress()
+        int end = digital.endSample();
+        boolean atEnd = reachedEnd(played, end, stopped);
+        boolean complete = atEnd && finishedDecoding && digital.complete();
+        boolean interrupted = !complete && ((stopped && !atEnd) || (atEnd && finishedDecoding));
+        if (complete) played = end;
+        float progress = stopped && !complete ? reception.progress()
                 : Math.max(reception.progress(), Math.clamp(played / (float) digital.endSample(), 0, 1));
-        int lines = stopped ? reception.lines() : Math.max(reception.lines(), digital.visibleRows(played));
+        int lines = stopped && !complete ? reception.lines() : Math.max(reception.lines(), digital.visibleRows(played));
         return new Reception(reception.id(), reception.sender(), reception.argb(), lines, complete, interrupted,
                 reception.width(), reception.height(), progress, true, reception.local());
     }

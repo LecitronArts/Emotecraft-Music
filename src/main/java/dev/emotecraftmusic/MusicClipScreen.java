@@ -231,6 +231,19 @@ final class MusicClipScreen extends StudioWindow {
         }
     }
 
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (event.isEscape() && stopPreview != null) {
+            stopAudio();
+            refresh();
+            return true;
+        }
+        if (event.key() == KEY_SPACE && !(getFocused() instanceof StudioActionButton)) {
+            if (previewButton.active) preview();
+            return true;
+        }
+        return super.handleKey(event);
+    }
+
     @Override protected void tickWindow() {
         if (stopPreview != null && System.nanoTime() - previewUntil >= 0) {
             stopAudio();

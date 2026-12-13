@@ -1,5 +1,7 @@
 package dev.emotecraftmusic;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -30,13 +32,15 @@ final class MusicPresetScreen extends StudioListPanel {
     private final List<Field> fields = new ArrayList<>();
     private Page page;
     private Draft draft;
+    private DraftState original;
     private List<Row> matches = List.of();
     private List<TrackSource> tracks = List.of(), onlineTracks = List.of();
     private List<MusicChoreography.Action> actions = List.of();
-    private int offset, listY, timingLabelY;
+    private int offset, listY, timingLabelY, libraryOffset;
+    private String libraryQuery = "";
     private String query = "";
     private String submitted = "";
-    private boolean onlinePending, storageAvailable, confirmDelete;
+    private boolean onlinePending, storageAvailable;
     private Component status = Component.empty();
     private boolean error;
     private boolean showsCancel;
@@ -55,7 +59,7 @@ final class MusicPresetScreen extends StudioListPanel {
             report(label("load_failed"), true);
         }
         page = selected == null ? Page.LIBRARY : Page.EDIT;
-        if (selected != null) draft = new Draft(selected);
+        if (selected != null) { draft = new Draft(selected); original = draft.state(); }
     }
 
     @Override protected void init() {
@@ -123,7 +127,8 @@ final class MusicPresetScreen extends StudioListPanel {
         var save = button(label("save"), left + small + 6, footer, small, this::save);
         save.active = storageAvailable;
         if (draft.saved) {
-            button(label(confirmDelete ? "confirm_delete" : "delete"), left + 2 * (small + 6), footer, small, this::delete);
+            button(label("delete"), left + 2 * (small + 6), footer, small, () ->
+                    confirmAction(label("delete_prompt"), Component.literal(draft.name), label("delete"), this::delete));
         }
         play = addRenderableWidget(new StudioActionButton(left + span - small, footer, small, label("play"), true,
                 ignored -> play()));
@@ -134,6 +139,7 @@ final class MusicPresetScreen extends StudioListPanel {
         fields.add(new Field(x, y, w));
         var input = addRenderableWidget(new EditBox(inputFont, x + 8, y + CONTROL / 2 - StudioInputFont.CENTER_OFFSET,
                 Math.max(1, w - 16), 13, description));
+        fieldPadding(input, 8);
         input.setBordered(false);
         input.setMaxLength(maxLength);
         input.setHint(description.copy().withStyle(style -> style.withColor(StudioPalette.SECONDARY)));
@@ -250,21 +256,25 @@ final class MusicPresetScreen extends StudioListPanel {
 
     private void edit(Draft selected) {
         draft = selected;
+        original = draft.state();
         open(Page.EDIT);
     }
 
     private void open(Page target) {
         cancelPickerSearch();
+        if (page == Page.LIBRARY) {
+            libraryOffset = offset;
+            libraryQuery = query;
+        }
         page = target;
-        query = "";
-        offset = 0;
-        confirmDelete = false;
+        query = target == Page.LIBRARY ? libraryQuery : "";
+        offset = target == Page.LIBRARY ? libraryOffset : 0;
         rebuildWidgets();
     }
 
     private void cancelPickerSearch() {
         if (!onlinePending) return;
-        super.removed();
+        cancelRequest();
         onlinePending = false;
         report(Component.empty(), false);
     }
@@ -283,12 +293,6 @@ final class MusicPresetScreen extends StudioListPanel {
     }
 
     private void delete() {
-        if (!confirmDelete) {
-            confirmDelete = true;
-            report(label("delete_prompt"), false);
-            rebuildWidgets();
-            return;
-        }
         try {
             store.delete(draft.id);
             open(Page.LIBRARY);
@@ -321,7 +325,7 @@ final class MusicPresetScreen extends StudioListPanel {
     }
 
     private void play() {
-        if (music.loadingMusic()) {
+        if (music.preparingPreset(draft.id)) {
             music.cancelLoading(minecraft, this::report);
         } else if (!music.busy()) {
             MusicPreset preset = preset();
@@ -337,17 +341,34 @@ final class MusicPresetScreen extends StudioListPanel {
 
     @Override protected void tickWindow() {
         if (play != null) {
-            showsCancel = music.loadingMusic();
+            showsCancel = music.preparingPreset(draft.id);
             play.active = showsCancel || !music.busy();
             play.setMessage(showsCancel ? tr("emotecraft_music.studio.cancel") : label("play"));
         }
         if (onlineSearch != null) onlineSearch.active = !query.isBlank() && !loading();
     }
 
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (page == Page.EDIT) {
+            if (event.hasControlDownWithQuirk() && event.key() == InputConstants.KEY_S) {
+                if (storageAvailable) save();
+                return true;
+            }
+        } else {
+            int target = StudioNavigation.target(event.key(), offset, rows.size(),
+                    Math.max(0, matches.size() - pageSize()), getFocused() instanceof EditBox);
+            if (target >= 0) { scroll(target - offset); return true; }
+        }
+        return super.handleKey(event);
+    }
+
     @Override public void onClose() {
         switch (page) {
             case TRACK, ACTION -> open(Page.EDIT);
-            case EDIT -> { draft = null; open(Page.LIBRARY); }
+            case EDIT -> {
+                if (draft.state().equals(original)) leaveEditor();
+                else confirmAction(label("discard_title"), label("discard_detail"), label("discard"), this::leaveEditor);
+            }
             case LIBRARY -> super.onClose();
         }
     }
@@ -376,7 +397,18 @@ final class MusicPresetScreen extends StudioListPanel {
 
     private static Component label(String key) { return tr(PREFIX + key); }
 
+    private void leaveEditor() {
+        draft = null;
+        original = null;
+        report(Component.empty(), false);
+        open(Page.LIBRARY);
+    }
+
+    private record DraftState(String name, String start, String length, String offset, TrackSource source, UUID action) {}
+
     private static final class Draft {
+        DraftState state() { return new DraftState(name, start, length, offset, source, actionId); }
+
         final UUID id;
         boolean saved;
         String name, start, length, offset;

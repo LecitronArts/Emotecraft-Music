@@ -1,5 +1,7 @@
 package dev.emotecraftmusic;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import com.zigythebird.playeranimcore.animation.Animation;
 
 import io.github.kosmx.emotes.common.CommonData;
@@ -25,6 +27,7 @@ public final class MusicSmoke {
         verifyDisplaySpacing();
         verifyTrackLabels();
         verifyStudioLayout();
+        verifyPanelNavigation();
         verifyStudioCaps();
         verifyLyricTimeline();
         verifyPlatformLyrics();
@@ -554,6 +557,40 @@ public final class MusicSmoke {
         require(LyricScroll.offset(225, 7000, Long.MAX_VALUE) == 225, "last lyric holds at tail");
         System.out.println("PASS: bilingual timeline matching and lyric scroll start, movement and end");
         System.out.println("PASS: timestamped HUD lyrics, offset, repeated tags and instrumental gaps");
+    }
+
+    private static void verifyPanelNavigation() {
+        int up = InputConstants.KEY_PAGEUP, down = InputConstants.KEY_PAGEDOWN;
+        for (int visible = 1; visible <= 20; visible++) {
+            for (int size = 0; size <= 60; size++) {
+                int last = StudioLayout.maxOffset(size, visible);
+                for (int row = 0; row <= last; row++) {
+                    require(StudioNavigation.target(up, row, visible, last, false) == Math.max(0, row - visible), "page up bounds");
+                    require(StudioNavigation.target(down, row, visible, last, false) == Math.min(last, row + visible), "page down bounds");
+                    require(StudioNavigation.remoteStep(up, row, last, true, true) == (row == 0 ? -1 : 0), "previous remote page only at top");
+                    require(StudioNavigation.remoteStep(down, row, last, true, true) == (row == last ? 1 : 0), "next remote page only at bottom");
+                }
+            }
+        }
+        require(StudioNavigation.remoteStep(up, 0, 0, false, false) == 0
+                && StudioNavigation.remoteStep(down, 0, 0, false, false) == 0, "no remote page outside range");
+        require(StudioNavigation.target(InputConstants.KEY_HOME, 4, 3, 7, true) == -1
+                && StudioNavigation.target(InputConstants.KEY_END, 4, 3, 7, true) == -1, "caret navigation has priority");
+        require(StudioNavigation.target(InputConstants.KEY_HOME, 4, 3, 7, false) == 0
+                && StudioNavigation.target(InputConstants.KEY_END, 4, 3, 7, false) == 7, "list endpoints");
+        require(StudioNavigation.sliderPercent(InputConstants.KEY_LEFT, 3, 100, false) == 0
+                && StudioNavigation.sliderPercent(InputConstants.KEY_RIGHT, 299, 300, false) == 300
+                && StudioNavigation.sliderPercent(InputConstants.KEY_RIGHT, 50, 100, true) == 51,
+                "volume and microphone slider steps and limits");
+        var bar = new StudioNavigation.Scrollbar();
+        bar.press(44, 40, 20);
+        require(bar.dragging() && bar.position(44, 100, 20, 40) == 20, "thumb grip does not jump");
+        require(bar.position(-10, 100, 20, 40) == 0 && bar.position(150, 100, 20, 40) == 40, "drag outside track clamps");
+        bar.release();
+        require(!bar.dragging(), "release ends drag");
+        bar.press(50, 0, 20);
+        require(bar.position(50, 100, 20, 40) == 20 && bar.position(50, 20, 20, 0) == 0, "track click and empty list");
+        System.out.println("PASS: panel navigation, remote boundaries, input priority and scrollbar dragging");
     }
 
     private static void verifyStudioLayout() {

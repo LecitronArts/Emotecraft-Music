@@ -66,14 +66,21 @@ final class MusicActionsScreen extends StudioListPanel {
         tickWindow();
     }
 
+    private boolean preparingThisTrack() {
+        var pending = music.preparing();
+        if (pending == null) return false;
+        return track == null ? pending.kind() == TrackSource.Kind.DEMO
+                : track.kind() == pending.kind() && track.value().equals(pending.value());
+    }
+
     private void playOrCancel() {
-        if (music.loadingMusic()) music.cancelLoading(minecraft, this::report);
+        if (preparingThisTrack()) music.cancelLoading(minecraft, this::report);
         else if (!music.busy()) music.start(minecraft, track == null ? TrackSource.demo() : track, this::report);
         tickWindow();
     }
 
     @Override protected void tickWindow() {
-        showsCancel = music.loadingMusic();
+        showsCancel = preparingThisTrack();
         playback.active = showsCancel || !music.busy();
         playback.setMessage(tr(showsCancel ? "emotecraft_music.studio.cancel"
                 : track == null ? "emotecraft_music.actions.demo" : "emotecraft_music.actions.play"));

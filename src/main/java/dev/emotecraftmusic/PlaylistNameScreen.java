@@ -21,7 +21,7 @@ final class PlaylistNameScreen extends StudioListPanel {
     private final Consumer<UUID> saved;
     private String name;
     private EditBox input;
-    private Button save;
+    private Button save, cancel;
     private Component error;
     private boolean saving;
 
@@ -44,13 +44,14 @@ final class PlaylistNameScreen extends StudioListPanel {
         var description = MusicLocalPlaylistPanel.label("name");
         input = addRenderableWidget(new EditBox(new StudioInputFont(font), left + 8,
                 fieldY() + 10 - StudioInputFont.CENTER_OFFSET, span - 16, 13, description));
+        fieldPadding(input, 8);
         input.setBordered(false);
         input.setMaxLength(LocalPlaylists.MAX_NAME);
         input.setHint(description.copy().withStyle(style -> style.withColor(StudioPalette.SECONDARY)));
         input.setTextColor(StudioPalette.LABEL);
         input.setTextShadow(false);
         input.setValue(name);
-        button(tr("gui.cancel"), left, bottom - 29, 72, this::onClose);
+        cancel = button(tr("gui.cancel"), left, bottom - 29, 72, this::onClose);
         save = addRenderableWidget(new StudioActionButton(left + span - 72, bottom - 29, 72,
                 MusicLocalPlaylistPanel.label("save"), true, ignored -> save()));
         input.setResponder(value -> {
@@ -73,6 +74,8 @@ final class PlaylistNameScreen extends StudioListPanel {
         } catch (IllegalArgumentException e) {
             if (!name.isEmpty()) error = MusicLocalPlaylistPanel.label("invalid_name");
         }
+        cancel.active = input.active = !saving;
+        input.setEditable(!saving);
         save.active = !saving && !name.isBlank() && error == null;
     }
 
@@ -84,7 +87,7 @@ final class PlaylistNameScreen extends StudioListPanel {
             return;
         }
         saving = true;
-        save.active = false;
+        validateName();
         var result = new CompletableFuture<Boolean>();
         UUID id = store.create(name, tracks.get(), result);
         result.thenAccept(success -> minecraft.execute(() -> {
@@ -98,6 +101,8 @@ final class PlaylistNameScreen extends StudioListPanel {
             saved.accept(result);
         });
     }
+
+    @Override public void onClose() { if (!saving) super.onClose(); }
 
     @Override protected boolean handleKey(KeyEvent event) {
         if (event.isConfirmation() && getFocused() instanceof EditBox && save.active) {

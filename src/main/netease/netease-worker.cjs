@@ -142,9 +142,15 @@ async function main() {
     return {rows:playlists(rows, limit), more:rows.length > 0 && offset + limit <= 100000 &&
       (typeof result.hasMore === 'boolean' ? result.hasMore : offset + limit < Number(result.playlistCount))};
   }
-  if (action === 'search' && typeof value === 'string' && value.length > 0 && value.length <= 256) {
-    const body = await call('cloudsearch', {keywords: value, type: 1, limit: 30}, cookie);
-    return songs(body.result?.songs ?? [], 30);
+  if (action === 'search' && typeof value === 'string' && value.length > 0 && value.length <= 256 &&
+      Number.isSafeInteger(offset) && offset >= 0 && offset <= 100000) {
+    const limit = 30;
+    const body = await call('cloudsearch', {keywords: value, type: 1, offset, limit}, cookie);
+    const result = body.result ?? {}, raw = result.songs ?? [];
+    const rows = songs(raw, limit), next = offset + Math.min(limit, raw.length);
+    const more = typeof result.hasMore === 'boolean' ? result.hasMore :
+      (result.songCount != null ? next < Number(result.songCount) : raw.length >= limit);
+    return {rows, next: rows.length && more && next <= 100000 ? next : -1};
   }
   if (action === 'lyric' && id(value)) {
     const body = await call('lyric', {id: value});

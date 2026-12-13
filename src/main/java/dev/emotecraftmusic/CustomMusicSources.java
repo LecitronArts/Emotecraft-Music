@@ -282,24 +282,30 @@ final class CustomMusicSources implements AutoCloseable {
     List<TrackSource> search(String query) throws IOException, InterruptedException { return search(query, null); }
 
     List<TrackSource> search(String query, String expectedSourceId) throws IOException, InterruptedException {
-        if (query == null || query.isBlank()) return List.of();
+        return searchPage(query, expectedSourceId, 0).rows();
+    }
+
+    SongPage searchPage(String query, String expectedSourceId, int page) throws IOException, InterruptedException {
+        if (query == null || query.isBlank()) return SongPage.EMPTY;
         if (query.length() > 256) throw new IOException("Custom source search query is too long.");
         Entry entry;
         synchronized (this) {
             var registry = readRegistry();
-            if (expectedSourceId != null && !expectedSourceId.equals(registry.active())) return List.of();
-            if (registry.active() == null) return List.of();
+            if (expectedSourceId != null && !expectedSourceId.equals(registry.active())) return SongPage.EMPTY;
+            if (registry.active() == null) return SongPage.EMPTY;
             entry = active(registry);
         }
         if (!entry.source().searchable()) {
             var tracks = new ArrayList<TrackSource>();
-            for (var song : LxCatalog.search(entry.qualities().keySet(), query.strip())) {
+            for (var song : LxCatalog.searchPage(entry.qualities().keySet(), query.strip(), page)) {
                 tracks.add(track(entry.source().id(), song.platform(), song.info(), song.title()));
             }
-            return List.copyOf(tracks);
+            return tracks.isEmpty() ? SongPage.EMPTY : new SongPage(tracks, page + 1);
         }
         var request = new JsonObject();
         request.addProperty("query", query.strip());
+        request.addProperty("page", page + 1);
+        request.addProperty("limit", 30);
         var result = run(entry, new LxScriptRuntime.Action("search", request));
         if (!result.isJsonArray() || result.getAsJsonArray().size() > 30) {
             throw new IOException("Custom source search must return an array of at most 30 tracks.");
@@ -319,7 +325,7 @@ final class CustomMusicSources implements AutoCloseable {
             }
         }
         if (tracks.isEmpty() && firstInvalidRow != null) throw firstInvalidRow;
-        return List.copyOf(tracks);
+        return tracks.isEmpty() ? SongPage.EMPTY : new SongPage(tracks, page + 1);
     }
 
     @FunctionalInterface

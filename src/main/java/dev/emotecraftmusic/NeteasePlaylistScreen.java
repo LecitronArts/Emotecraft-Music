@@ -1,5 +1,7 @@
 package dev.emotecraftmusic;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.components.AbstractButton;
@@ -175,7 +177,7 @@ final class NeteasePlaylistScreen extends StudioListPanel {
 
     private void step(int direction) {
         if (direction < 0 ? row > 0 : row < lastRow()) moveRow(row + direction * visibleRows);
-        else changePage(page + direction);
+        else if (direction < 0 ? page > 0 : more) changePage(page + direction);
     }
 
     private boolean moveRow(int target) {
@@ -193,9 +195,29 @@ final class NeteasePlaylistScreen extends StudioListPanel {
     }
 
     @Override protected boolean scrollWindow(double mx, double my, double sx, double sy) {
-        return sy != 0 && loaded && !loading() && error == null && visibleRows > 0
-                && mx >= left && mx < left + span && my >= listY && my < bottom - 34
-                && moveRow(row - (int) Math.copySign(Math.ceil(Math.min(3, Math.abs(sy))), sy));
+        if (sy == 0 || !loaded || loading() || error != null || visibleRows == 0
+                || mx < left || mx >= left + span || !inRows(my)) return false;
+        int delta = (int) Math.copySign(Math.ceil(Math.min(3, Math.abs(sy))), -sy);
+        if (!moveRow(row + delta)) step(Integer.signum(delta));
+        return true;
+    }
+
+    @Override protected boolean handleKey(KeyEvent event) {
+        if (loaded && !loading() && error == null && visibleRows > 0) {
+            int direction = StudioNavigation.remoteStep(event.key(), row, lastRow(), page > 0, more);
+            if (direction != 0) {
+                pagerFocus = direction;
+                step(direction);
+                return true;
+            }
+            int target = StudioNavigation.target(event.key(), row, visibleRows, lastRow(), false);
+            if (target >= 0) { moveRow(target); return true; }
+        }
+        if (event.keycode() == InputConstants.KEYCODE_F5 && error != null && !loading()) {
+            changePage(requestedPage);
+            return true;
+        }
+        return super.handleKey(event);
     }
 
     private void changePage(int target) { requestPage(target); rebuildWidgets(); }
@@ -236,13 +258,22 @@ final class NeteasePlaylistScreen extends StudioListPanel {
     }
 
     private void ready(int target, boolean next) {
+        playbackStatus = null;
+        playbackFailed = false;
         pageArrival.snap(loaded ? Integer.compare(target, page) * 12 : 0);
         row = target < page ? lastRow() : 0;
         page = target;
         more = next;
         loaded = true;
     }
-    private void failed(Exception failure) { error = MusicText.failure(failure, label("unavailable")); }
+    private void failed(Exception failure) {
+        var message = MusicText.failure(failure, label("unavailable"));
+        if (!loaded) error = message;
+        else { // Keep the current page navigable. Repeating the page gesture retries the request.
+            playbackStatus = message;
+            playbackFailed = true;
+        }
+    }
 
     private int rowsBottom() { return listY + visibleRows * StudioLayout.TRACK_STRIDE; }
 

@@ -21,6 +21,17 @@ final class MusicVolumeSlider extends AbstractSliderButton {
 
     @Override protected void applyValue() { music.volume((float) value); }
 
+    @Override public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+        if (!active || !isFocused()) return false;
+        int max = 100;
+        int next = StudioNavigation.sliderPercent(event.key(), (int) Math.round(value * max), max, event.hasShiftDown());
+        if (next < 0) return super.keyPressed(event);
+        value = next / (double) max;
+        applyValue();
+        updateMessage();
+        return true;
+    }
+
     @Override public void extractWidgetRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
         int x = getX(), y = getY(), w = getWidth();
         motion.overlay(g, x, y, w, getHeight(), isHovered(), isFocused());

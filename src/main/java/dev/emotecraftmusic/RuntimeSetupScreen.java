@@ -1,6 +1,5 @@
 package dev.emotecraftmusic;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
@@ -192,9 +191,10 @@ public final class RuntimeSetupScreen extends StudioWindow {
     }
 
     @Override protected boolean handleKey(KeyEvent event) {
-        if (maxScroll > 0 && (event.key() == InputConstants.KEY_PAGEUP || event.key() == InputConstants.KEY_PAGEDOWN)) {
-            int page = Math.max(LINE_HEIGHT, bodyBottom - bodyTop - LINE_HEIGHT);
-            scrollBy(event.key() == InputConstants.KEY_PAGEUP ? -page : page);
+        int page = Math.max(LINE_HEIGHT, bodyBottom - bodyTop - LINE_HEIGHT);
+        int target = StudioNavigation.target(event.key(), scroll, page, maxScroll, false);
+        if (maxScroll > 0 && target >= 0) {
+            scroll = target;
             return true;
         }
         return super.handleKey(event);

@@ -71,6 +71,14 @@ final class VoiceSettingsScreen extends StudioListPanel {
         return Component.literal(settings.microphone());
     }
 
+    @Override protected boolean handleKey(net.minecraft.client.input.KeyEvent event) {
+        if (event.keycode() == com.mojang.blaze3d.platform.InputConstants.KEYCODE_F5) {
+            if (!loading()) { scan(); rebuildWidgets(); }
+            return true;
+        }
+        return super.handleKey(event);
+    }
+
     private void scan() {
         status = label("scanning");
         load(() -> {
