@@ -41,6 +41,8 @@ public final class SstvSmoke {
         for (int tick = 0; tick < 120 && phase == SstvTransfer.Phase.SENDING; tick++) {
             phase = stalled.tick(true, true, false, true, 24_000, playable);
         }
+        require(stalled.needsStop(phase, true, true) && !stalled.needsStop(phase, false, true),
+                "Only force-stop our own stalled animation");
         require(phase == SstvTransfer.Phase.INTERRUPTED, "A stalled emote clock must free the playback slot");
         require(new SstvTransfer.SendClock(playable).tick(true, true, false, false, playable, playable)
                 == SstvTransfer.Phase.COMPLETE, "Reaching the last sample completes the send");
@@ -50,6 +52,11 @@ public final class SstvSmoke {
         int tick = SstvRobot36.RATE / 20;
         System.out.printf("%s: image end %d, playable %d, tail %.2f ms%n", mode, end, playable, (playable - end) / 48.0);
         require(playable > end + tick, "Fixture includes an audio tail beyond the image");
+        var sender = new SstvTransfer.SendClock(end);
+        sender.tick(true, true, false, false, end - tick, playable);
+        var phase = sender.tick(true, true, false, false, playable, playable);
+        require(phase == SstvTransfer.Phase.COMPLETE && !sender.needsStop(phase, true, true),
+                "Sender must not broadcast stop on normal completion while a remote clock can lag");
         var cached = new SstvTransfer.SendClock(end);
         cached.tick(true, true, false, false, end - 2L * tick, playable);
         require(cached.tick(true, false, false, false, end, playable) == SstvTransfer.Phase.COMPLETE,

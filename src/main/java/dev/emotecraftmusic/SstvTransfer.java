@@ -114,6 +114,10 @@ final class SstvTransfer {
 
         SendClock(int imageEnd) { this.imageEnd = imageEnd; }
 
+        boolean needsStop(Phase phase, boolean current, boolean playing) {
+            return phase != Phase.SENDING && current && playing && stalledTicks >= MAX_STALLED_TICKS;
+        }
+
         Phase tick(boolean current, boolean playing, boolean paused, boolean startExpired, long played, int playable) {
             if (current && played >= playable) {
                 lastSample = played;
@@ -281,9 +285,10 @@ final class SstvTransfer {
         }
         if (phase != Phase.SENDING) {
             try {
-                // Release the Emotecraft slot as well as our send state, but never stop a replacement emote.
-                if (current && player.isPlayingEmote() && !ClientEmoteAPI.stopEmote()) {
-                    LOG.log(System.Logger.Level.WARNING, "Emotecraft refused to stop the finished SSTV transfer");
+                // The one-shot animation expires on each client. An explicit stop here can
+                // cut off a lagging receiver; reserve it for a stalled controller.
+                if (request.clock.needsStop(phase, current, player.isPlayingEmote()) && !ClientEmoteAPI.stopEmote()) {
+                    LOG.log(System.Logger.Level.WARNING, "Emotecraft refused to stop the stalled SSTV transfer");
                 }
             } finally {
                 finishSend(phase);
