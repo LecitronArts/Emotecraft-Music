@@ -81,7 +81,7 @@ final class MusicChoreography {
         var metadata = action.data().copy();
         metadata.data().remove(SongPacket.NBS_KEY);
         metadata.put(SongPacket.OPUS_KEY, audio);
-        metadata.put(ExtraAnimationData.UUID_KEY, UUID.randomUUID());
+        metadata.put(ExtraAnimationData.UUID_KEY, MusicPlayback.newId());
         float length = Math.max(Math.ceilDiv(audio.playable(), SAMPLES_PER_TICK) + 2, action.length() + delay);
         // Keep the one-shot network animation alive for both tracks even if the action used an explicit end tick.
         metadata.put(ExtraAnimationData.END_TICK_KEY, length);

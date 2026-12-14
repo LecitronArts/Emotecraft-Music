@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** Studio controls for transmitting an image and inspecting the latest reception. */
+/** Studio controls for transmitting an image and inspecting receptions from multiple sources. */
 final class SstvPanel {
     private static final String FILE_PATTERNS = "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.wbmp;*.tif;*.tiff";
     private static final int GAP = 6, PAD = 7, BAR_HEIGHT = 3;
@@ -24,7 +24,8 @@ final class SstvPanel {
     private Minecraft client;
     private MusicMod music;
     private SstvScreen screen;
-    private StudioActionButton choose, transmit, cancel, save, clear, history;
+    private StudioActionButton choose, transmit, cancel, save, clear, history, previousSource, nextSource;
+    private long selectedReceiveId;
     private final SstvImage outgoingImage = new SstvImage("sstv_selected");
     private final SstvImage incomingImage = new SstvImage("sstv_studio_received");
     private PreviewSource source;
@@ -71,7 +72,8 @@ final class SstvPanel {
                 label("save"), true, ignored -> save());
         clear = new StudioActionButton(clearX, footer, receiveButtonWidth,
                 label("clear"), false, ignored -> {
-                    SstvTransfer.clearReceived();
+                    var reception = selectedReception(SstvTransfer.snapshot());
+                    if (reception != null) SstvTransfer.clearReceived(reception.id());
                     screen.setFocused(choose);
                     update();
                 });
@@ -81,7 +83,33 @@ final class SstvPanel {
             add.accept(button);
             tooltip.accept(button, button == save ? label("save_hint") : button.getMessage());
         }
+        previousSource = new StudioActionButton(receiveX + PAD, y + 20, 24, Component.literal("<"), false,
+                ignored -> changeSource(-1));
+        nextSource = new StudioActionButton(receiveX + receiveWidth - PAD - 24, y + 20, 24, Component.literal(">"), false,
+                ignored -> changeSource(1));
+        add.accept(previousSource);
+        add.accept(nextSource);
+        tooltip.accept(previousSource, label("previous_source"));
+        tooltip.accept(nextSource, label("next_source"));
         update();
+    }
+
+    private SstvTransfer.Reception selectedReception(SstvTransfer.Snapshot snapshot) {
+        for (var reception : snapshot.receptions()) {
+            if (reception.id() == selectedReceiveId) return reception;
+        }
+        var reception = snapshot.receive();
+        selectedReceiveId = reception == null ? 0 : reception.id();
+        return reception;
+    }
+
+    private void changeSource(int direction) {
+        var snapshot = SstvTransfer.snapshot();
+        var reception = selectedReception(snapshot);
+        if (reception == null) return;
+        int index = snapshot.receptions().indexOf(reception);
+        selectedReceiveId = snapshot.receptions().get(Math.floorMod(index + direction, snapshot.receptions().size())).id();
+        update(snapshot);
     }
 
     void update() { update(SstvTransfer.snapshot()); }
@@ -94,11 +122,16 @@ final class SstvPanel {
         cancel.active = cancel.visible = busy;
         if (screen.getFocused() == transmit && busy) screen.setFocused(cancel);
         else if (screen.getFocused() == cancel && !busy) screen.setFocused(transmit.active ? transmit : choose);
-        var reception = snapshot.receive();
+        var reception = selectedReception(snapshot);
+        previousSource.active = nextSource.active = snapshot.receptions().size() > 1;
+        previousSource.visible = nextSource.visible = previousSource.active;
         clear.active = clear.visible = reception != null && terminal(reception);
         save.visible = clear.visible;
         save.active = reception != null && reception.complete() && !SstvHistory.CLIENT.saving(reception.id());
         if ((!save.visible && screen.getFocused() == save) || (!clear.visible && screen.getFocused() == clear)) {
+            screen.setFocused(choose);
+        }
+        if (!previousSource.visible && (screen.getFocused() == previousSource || screen.getFocused() == nextSource)) {
             screen.setFocused(choose);
         }
     }
@@ -215,7 +248,7 @@ final class SstvPanel {
     }
 
     private void save() {
-        var reception = SstvTransfer.snapshot().receive();
+        var reception = selectedReception(SstvTransfer.snapshot());
         if (reception == null || !reception.complete()) return;
         SstvHistory.CLIENT.save(client, reception, success -> {
             saveResultId = reception.id();
@@ -258,7 +291,12 @@ final class SstvPanel {
         StudioSkin.draw(g, "group", x, y, sendWidth, height);
         StudioSkin.draw(g, "group", receiveX, y, receiveWidth, height);
         extractSend(g, snapshot.send());
-        extractReceive(g, snapshot.receive());
+        extractReceive(g, selectedReception(snapshot));
+        if (snapshot.receptions().size() > 1) {
+            int index = snapshot.receptions().indexOf(selectedReception(snapshot)) + 1;
+            centerText(g, label("source_position", index, snapshot.receptions().size()),
+                    receiveX + PAD + 25, y + 31, receiveWidth - 2 * PAD - 50, StudioPalette.SECONDARY);
+        }
     }
 
     private void extractSend(GuiGraphicsExtractor g, SstvTransfer.Transmission transmission) {
@@ -329,7 +367,7 @@ final class SstvPanel {
         float progress = reception == null ? 0 : progress(reception);
         if (active) rightText(g, percent(progress), left + width, y + 11, StudioPalette.ACCENT);
 
-        int viewY = y + 20;
+        int viewY = y + (previousSource.visible ? 46 : 20);
         int viewHeight = Math.max(0, footer - (active ? 27 : 21) - viewY);
         if (viewHeight >= 12) {
             rect(g, left, viewY, width, viewHeight, VIEW_BACKGROUND);
@@ -353,8 +391,9 @@ final class SstvPanel {
         int captionY = footer - 10;
         boolean showSaveResult = reception != null && saveResult != null && reception.id() == saveResultId;
         Component caption = reception == null ? label(viewHeight >= 12 ? "auto_receive" : "listening")
-                : showSaveResult ? saveResult : reception.interrupted() ? label("interrupted")
-                : reception.complete() ? label("received") : label("from", reception.sender());
+                : showSaveResult ? saveResult : label("source_status", reception.sender(),
+                        reception.interrupted() ? label("interrupted").getString()
+                                : reception.complete() ? label("received").getString() : percent(progress).getString());
         int captionColor = showSaveResult && saveFailed ? StudioPalette.ERROR : StudioPalette.SECONDARY;
         if (captionY >= y + 28) text(g, caption, left, captionY, captionColor, width, StudioNanoVG.SMALL);
     }

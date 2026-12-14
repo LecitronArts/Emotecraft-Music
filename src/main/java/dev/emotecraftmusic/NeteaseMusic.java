@@ -46,7 +46,17 @@ final class NeteaseMusic implements AutoCloseable {
     }
     record Playlist(String id, String name, int count, String cover) {}
     static final int PLAYLIST_PAGE_SIZE = 30;
-    record Page(List<Playlist> rows, boolean more) {}
+    record Page(List<Playlist> rows, boolean more) {
+        Page { rows = List.copyOf(rows); }
+
+        Page append(Page page) {
+            var merged = new java.util.LinkedHashMap<String, Playlist>();
+            for (var row : rows) merged.put(row.id(), row);
+            int before = merged.size();
+            for (var row : page.rows) merged.putIfAbsent(row.id(), row);
+            return new Page(List.copyOf(merged.values()), merged.size() > before && page.more);
+        }
+    }
     static final class Session {
         private final Account account;
         private final String cookie;

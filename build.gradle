@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version '1.19.4'
 }
 
-version = '0.6.8'
+version = '0.6.9'
 
 apply from: 'gradle/bundled-netease.gradle'
 group = 'dev.emotecraftmusic'
@@ -15,9 +15,15 @@ repositories {
     mavenCentral()
 }
 
-configurations { studioNanoVG }
+configurations { studioNanoVG; transferCompression; filePreview }
 
 dependencies {
+    implementation 'org.apache.pdfbox:pdfbox:3.0.8'
+    filePreview 'org.apache.pdfbox:pdfbox:3.0.8'
+    implementation 'org.apache.commons:commons-compress:1.28.0'
+    implementation 'org.tukaani:xz:1.10'
+    transferCompression 'org.apache.commons:commons-compress:1.28.0'
+    transferCompression 'org.tukaani:xz:1.10'
     // Match the LWJGL runtime shipped by Minecraft 26.3. The release JAR carries
     // NanoVG and its platform natives, while LWJGL core is supplied by the game.
     compileOnly 'org.lwjgl:lwjgl-nanovg:3.4.3'
@@ -167,3 +173,38 @@ tasks.register('chatSpeechSmoke', JavaExec) {
 }
 
 tasks.named('check') { dependsOn chatSpeechSmoke }
+
+tasks.register('opusPaddingTransportSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.OpusPaddingTransportSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+tasks.named('check') { dependsOn opusPaddingTransportSmoke }
+
+// Ship the pure-Java archive codecs with the mod for offline use.
+tasks.register('stageTransferCompression', Sync) {
+    from { configurations.transferCompression.collect { zipTree(it) } }
+    exclude 'META-INF/**', 'module-info.class'
+    into layout.buildDirectory.dir('transfer-compression')
+}
+sourceSets.main.output.dir(tasks.named('stageTransferCompression'))
+
+// Bundle the PDF renderer and its runtime dependencies for offline previews.
+tasks.register('stageFilePreview', Sync) {
+    from { configurations.filePreview.collect { zipTree(it) } }
+    exclude 'META-INF/**', 'module-info.class'
+    into layout.buildDirectory.dir('file-preview')
+}
+sourceSets.main.output.dir(tasks.named('stageFilePreview'))
+
+tasks.register('filePreviewSmoke', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.emotecraftmusic.FilePreviewSmoke'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    def ffmpeg = providers.gradleProperty('previewFfmpeg').orNull
+    if (ffmpeg) args ffmpeg
+}
+tasks.named('check') { dependsOn filePreviewSmoke }

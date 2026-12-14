@@ -24,6 +24,9 @@ import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -35,6 +38,12 @@ import static dev.emotecraftmusic.MusicText.tr;
 
 /** Owns SSTV playback and exposes transfer state exclusively on the client thread. */
 final class SstvTransfer {
+    // Audio callbacks can read this set off the client thread. Weak keys expire with the sound.
+    private static final Set<OpusSound> IMAGE_SOUNDS = Collections.synchronizedSet(
+            Collections.newSetFromMap(new WeakHashMap<OpusSound, Boolean>()));
+
+    static boolean isImageSound(Object sound) { return IMAGE_SOUNDS.contains(sound); }
+
     static final int WIDTH = SstvRobot36.WIDTH;
     static final int HEIGHT = SstvRobot36.HEIGHT;
     enum Mode { DIGITAL, ROBOT36 }
@@ -55,7 +64,9 @@ final class SstvTransfer {
             this(id, sender, argb, lines, complete, interrupted, WIDTH, HEIGHT, lines / (float) HEIGHT, false, false);
         }
     }
-    record Snapshot(Transmission send, Reception receive) {}
+    record Snapshot(Transmission send, java.util.List<Reception> receptions) {
+        Reception receive() { return receptions.isEmpty() ? null : receptions.getFirst(); }
+    }
     record DetectedImage(SstvRobot36.Image robot, SstvDigitalImage.Result digital) {}
     /** Retains the exact encoded audio that produced the displayed effect. */
     record Preview(PreparedMusic audio, int[] pixels, int startSample, SstvDigitalImage.Result digital) {
@@ -73,14 +84,14 @@ final class SstvTransfer {
     private static final long MAX_PIXELS = 40_000_000;
     private static final java.util.concurrent.ExecutorService ENCODER = Executors.newSingleThreadExecutor(
             Thread.ofVirtual().name("emotecraft-sstv-encode").factory());
-    private static final ThreadPoolExecutor DETECTOR = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(4), Thread.ofVirtual().name("emotecraft-sstv-detect").factory(),
+    private static final ThreadPoolExecutor DETECTOR = new ThreadPoolExecutor(4, 4, 0L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(32), Thread.ofVirtual().name("emotecraft-sstv-detect").factory(),
             new ThreadPoolExecutor.DiscardPolicy());
     private static Level world;
     private static long receiveId;
     private static long sendId;
-    private static Receive incoming;
-    private static Reception received;
+    private static final java.util.Map<UUID, Receive> incoming = new java.util.LinkedHashMap<>();
+    private static final java.util.LinkedHashMap<UUID, Reception> received = new java.util.LinkedHashMap<>();
     private static Reception localReceived;
     private static Send outgoing;
     private static Transmission transmission;
@@ -159,14 +170,10 @@ final class SstvTransfer {
     static void register() { ClientEmoteEvents.EMOTE_PLAY.register(SstvTransfer::observe); }
 
     static Snapshot snapshot() {
-        // Keep the local result next to its sending preview while the transfer plays.
-        if (localReceived != null && outgoing != null && outgoing.localImage != null) {
-            return new Snapshot(transmission, localReceived);
-        }
-        if (localReceived == null || incoming != null || (received != null && received.id() > localReceived.id())) {
-            return new Snapshot(transmission, received);
-        }
-        return new Snapshot(transmission, localReceived);
+        var receptions = new java.util.ArrayList<>(received.values());
+        if (localReceived != null) receptions.add(localReceived);
+        receptions.sort(java.util.Comparator.comparingLong(Reception::id).reversed());
+        return new Snapshot(transmission, java.util.List.copyOf(receptions));
     }
     static boolean busy() { return outgoing != null; }
 
@@ -196,7 +203,7 @@ final class SstvTransfer {
         boolean compareLocally = allowsLocalReception(client);
         request.task = ENCODER.submit(() -> {
             try {
-                var animation = MusicTracks.externalReplay(MusicTracks.sound(preview.audio().animation()));
+                var animation = MusicTracks.imageReplay(MusicTracks.sound(preview.audio().animation()));
                 var prepared = new PreparedMusic(animation, preview.audio().pcm());
                 var detected = compareLocally ? detectImage(prepared.pcm().samples()) : null;
                 client.execute(() -> start(client, request, prepared, detected, report));
@@ -467,13 +474,18 @@ final class SstvTransfer {
 
     /** Inspect the received Opus signal before volume/attenuation, even if game audio is muted. */
     private static void observe(Animation animation, float initialTick, UUID sender) {
+        if (OpusFileTransfer.matches(animation)) {
+            OpusFileTransfer.observe(animation, sender);
+            return;
+        }
         if (VoiceEmote.matches(animation) || !(animation.data().getRaw(SongPacket.OPUS_KEY) instanceof OpusSound sound)
                 || sound.loopStart() != OpusSound.NO_LOOP || sound.playable() < SstvRobot36.RATE / 10) return;
+        // The event runs before the sound is installed, so marked transfers start at the chosen volume.
+        if (SstvEmote.matches(animation)) IMAGE_SOUNDS.add(sound);
         var client = Minecraft.getInstance();
         // The Emotecraft event also fires for the local sender and before the new animation is installed.
         client.execute(() -> {
-            if (client.level == null || !(client.level.getPlayerByUUID(sender) instanceof RemotePlayer player)
-                    || incoming != null) return;
+            if (client.level == null || !(client.level.getPlayerByUUID(sender) instanceof RemotePlayer player)) return;
             // A queued emote may start late. Avoid decoding audio that has already fully elapsed.
             if (initialTick * SAMPLES_PER_TICK >= sound.playable()) return;
             DETECTOR.execute(() -> {
@@ -512,20 +524,28 @@ final class SstvTransfer {
             var pixels = SstvDigitalImage.readStrip(verifiedBytes);
             client.execute(() -> {
                 if (index == 0) begin(null, layout);
-                if (reception == null || incoming != reception) return;
+                if (reception == null || incoming.get(player.getUUID()) != reception) return;
                 reception.progressive.accept(index, pixels);
                 tickReceive();
             });
         }
 
         void begin(DetectedImage image, SstvOfdm.StripLayout layout) {
-            if (client.level != player.level() || player.isRemoved() || incoming != null) return;
+            if (client.level != player.level() || player.isRemoved()) return;
             var controller = ((IPlayerEntity) player).emotecraft$getEmote();
             if (controller.getCurrentAnimationInstance() != animation) return;
+            // Also recognize image audio sent by versions predating the image UUID namespace.
+            IMAGE_SOUNDS.add((OpusSound) animation.data().getRaw(SongPacket.OPUS_KEY));
             var progressive = layout == null ? null : new SstvDigitalImage.ProgressiveImage(layout);
-            reception = incoming = new Receive(player, animation, image, progressive);
+            var previous = incoming.get(player.getUUID());
+            if (previous != null && previous.animation == animation) return;
+            if (previous != null) tickReceive(previous);
+            reception = new Receive(player, animation, image, progressive);
+            incoming.put(player.getUUID(), reception);
             var initial = progressive == null ? image : new DetectedImage(null, progressive.result());
-            received = beginReception(++receiveId, player.getDisplayName().getString(), initial, false);
+            received.remove(player.getUUID());
+            received.put(player.getUUID(), beginReception(++receiveId, player.getDisplayName().getString(), initial, false));
+            trimReceived();
             if (progressive == null) tickReceive();
         }
     }
@@ -534,10 +554,8 @@ final class SstvTransfer {
         if (client.level != world) {
             world = client.level;
             if (outgoing == null) transmission = null;
-            if (incoming == null || incoming.player.level() != world) {
-                incoming = null;
-                received = null;
-            }
+            incoming.entrySet().removeIf(entry -> entry.getValue().player.level() != world);
+            received.keySet().retainAll(incoming.keySet());
             if (outgoing == null || outgoing.world != world) localReceived = null;
         }
         if (localReceived != null && !allowsLocalReception(client)) {
@@ -548,8 +566,22 @@ final class SstvTransfer {
         tickReceive();
     }
 
+    private static void trimReceived() {
+        var entries = received.entrySet().iterator();
+        while (received.size() > Math.max(16, incoming.size()) && entries.hasNext()) {
+            var entry = entries.next();
+            if (!incoming.containsKey(entry.getKey())) entries.remove();
+        }
+    }
+
     private static void tickReceive() {
-        if (incoming == null) return;
+        for (var reception : java.util.List.copyOf(incoming.values())) tickReceive(reception);
+        trimReceived();
+    }
+
+    private static void tickReceive(Receive incoming) {
+        var received = SstvTransfer.received.get(incoming.player.getUUID());
+        if (received == null) return;
         var player = (IPlayerEntity) incoming.player;
         var controller = player.emotecraft$getEmote();
         boolean current = !incoming.player.isRemoved() && controller.getCurrentAnimationInstance() == incoming.animation;
@@ -571,8 +603,9 @@ final class SstvTransfer {
                         received.digital() ? "OFDM" : "Robot36", incoming.played, end, received.lines(), received.height(), stopped);
             }
             SstvHistory.CLIENT.remember(received);
-            incoming = null;
+            SstvTransfer.incoming.remove(incoming.player.getUUID(), incoming);
         }
+        SstvTransfer.received.put(incoming.player.getUUID(), received);
     }
 
     static Reception beginReception(long id, String sender, DetectedImage image, boolean local) {
@@ -626,19 +659,19 @@ final class SstvTransfer {
 
     static void clearReceived() {
         var visible = snapshot().receive();
-        if (visible == null) return;
-        if (visible.local()) localReceived = null;
-        else {
-            incoming = null;
-            received = null;
-        }
+        if (visible != null) clearReceived(visible.id());
+    }
+
+    static void clearReceived(long id) {
+        if (localReceived != null && localReceived.id() == id && SstvPanel.terminal(localReceived)) localReceived = null;
+        received.entrySet().removeIf(entry -> entry.getValue().id() == id && SstvPanel.terminal(entry.getValue()));
     }
 
     static void deleteCachedReception(long id) {
         var history = SstvHistory.CLIENT;
         if (history.saving(id) || !history.contains(id)) return;
         history.discard(id);
-        if (received != null && received.id() == id) received = null;
+        clearReceived(id);
     }
 
     static void shutdown() {
@@ -647,8 +680,8 @@ final class SstvTransfer {
         ENCODER.shutdownNow();
         outgoing = null;
         transmission = null;
-        incoming = null;
-        received = null;
+        incoming.clear();
+        received.clear();
         localReceived = null;
     }
 

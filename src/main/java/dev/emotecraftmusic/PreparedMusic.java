@@ -17,6 +17,10 @@ record PreparedMusic(Animation animation, OpusSound.DecodedSound pcm) {
     private static final int MAX_ATTEMPTS = 21;
     private static final long RETRY_MILLIS = 100;
 
+    PreparedMusic restart() {
+        return new PreparedMusic(MusicPlayback.restart(animation), pcm);
+    }
+
     static PreparedMusic decode(Animation animation) throws IOException, InterruptedException {
         if (!(animation.data().getRaw(SongPacket.OPUS_KEY) instanceof OpusSound audio)) {
             return new PreparedMusic(animation, null);

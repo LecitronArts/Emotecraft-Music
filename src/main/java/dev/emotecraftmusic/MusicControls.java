@@ -33,6 +33,7 @@ final class MusicControls {
     private static KeyMapping previous;
     private static KeyMapping stop;
     private static volatile float volume = 1f;
+    private static volatile float imageVolume;
     private static boolean hudVisible = true;
     private static PlaybackMode playbackMode = PlaybackMode.SEQUENTIAL;
     private static boolean dirty;
@@ -90,6 +91,16 @@ final class MusicControls {
         scheduleSave();
     }
 
+    static float imageVolume() { return imageVolume; }
+
+    static void imageVolume(float gain) {
+        if (!Float.isFinite(gain)) return;
+        float clamped = Math.clamp(gain, 0f, 1f);
+        if (imageVolume == clamped) return;
+        imageVolume = clamped;
+        scheduleSave();
+    }
+
     static boolean hudVisible() { return hudVisible; }
 
     static void hudVisible(boolean visible) {
@@ -124,6 +135,12 @@ final class MusicControls {
             LOG.warn("Could not read playback preferences from {}", FILE, e);
             return;
         }
+        try {
+            float savedImageVolume = Float.parseFloat(preferences.getProperty("imageVolume", "0"));
+            if (Float.isFinite(savedImageVolume)) imageVolume = Math.clamp(savedImageVolume, 0f, 1f);
+        } catch (NumberFormatException e) {
+            LOG.warn("Invalid image volume in {}", FILE);
+        }
         playbackMode = PlaybackMode.fromKey(preferences.getProperty("playbackMode"));
         hudVisible = !"false".equalsIgnoreCase(preferences.getProperty("hudVisible", "true").trim());
         try {
@@ -138,6 +155,7 @@ final class MusicControls {
         if (!dirty) return;
         Properties preferences = new Properties();
         preferences.setProperty("volume", Float.toString(volume));
+        preferences.setProperty("imageVolume", Float.toString(imageVolume));
         preferences.setProperty("hudVisible", Boolean.toString(hudVisible));
         preferences.setProperty("playbackMode", playbackMode.key());
         Path temporary = null;

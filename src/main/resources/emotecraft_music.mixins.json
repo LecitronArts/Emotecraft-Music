@@ -2,5 +2,5 @@
   "required": true,
   "package": "dev.emotecraftmusic.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["FontAccessor", "StudioBlurMixin", "StudioInputText", "StudioInputSelection", "ClientEmotePlayMixin", "ClientEmoteReceiveMixin", "EmoteHolderMixin", "MusicAvatarMixin", "MusicSoundVolumeMixin", "BackgroundMusicGainMixin", "MusicSoundClock", "MusicPauseMixin"]
+  "client": ["FontAccessor", "StudioBlurMixin", "StudioInputText", "StudioInputSelection", "ClientEmotePlayMixin", "ClientEmoteReceiveMixin", "EmoteHolderMixin", "MusicAvatarMixin", "MusicSoundVolumeMixin", "OpusFileTransferSoundMixin", "BackgroundMusicGainMixin", "MusicSoundClock", "MusicPauseMixin"]
 }

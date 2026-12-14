@@ -57,6 +57,7 @@ public final class MusicMod implements ClientModInitializer {
     private final SearchHistory neteaseHistory = new SearchHistory(tracks.directory().resolve("search-history-netease.txt"));
     private final SearchHistory searchHistory = new SearchHistory(tracks.directory().resolve("search-history.txt"));
     private final PlaybackHistory history = new PlaybackHistory(tracks.directory().resolve("history.json"));
+    private final MutedPlayers mutedPlayers = new MutedPlayers(tracks.directory().resolve("muted-players.txt"));
     // Command handlers and these fields belong to the Minecraft client thread.
     private static MusicMod instance;
     private static final LocalPlaybackEchoes LOCAL_PLAYBACK_ECHOES = new LocalPlaybackEchoes();
@@ -83,10 +84,15 @@ public final class MusicMod implements ClientModInitializer {
     private final MusicHud hud = new MusicHud(this);
     private final VoiceChat voice = new VoiceChat(this);
     VoiceChat voice() { return voice; }
+    MutedPlayers mutedPlayers() { return mutedPlayers; }
     float volume() { return MusicControls.volume(); }
     void volume(float gain) { MusicControls.volume(gain); }
 
     public static float trackGain(Object avatar, Object sound) {
+        if (instance != null && avatar instanceof net.minecraft.world.entity.player.Player player
+                && instance.mutedPlayers.contains(player.getUUID())) return 0f;
+        if (OpusFileTransfer.isTransferSound(sound)) return 0f;
+        if (SstvTransfer.isImageSound(sound)) return MusicControls.imageVolume();
         var mod = instance;
         if (mod == null) return 1f;
         var track = mod.starting != null ? mod.starting : mod.owned;
@@ -106,6 +112,7 @@ public final class MusicMod implements ClientModInitializer {
         ClientSendMessageEvents.CHAT.register(message -> speakChat(Minecraft.getInstance(), message));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             LOCAL_PLAYBACK_ECHOES.clear();
+            OpusFileTransfer.reset();
             voice.reset();
             cancelChatSpeech();
         });
@@ -157,6 +164,7 @@ public final class MusicMod implements ClientModInitializer {
                 InputConstants.KEY_K, category));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             SstvTransfer.tick(client);
+            OpusFileTransfer.tick(client);
             voice.tick(client);
             showSourceAlert(client);
             advancePlayback(client);
@@ -178,7 +186,59 @@ public final class MusicMod implements ClientModInitializer {
                         .executes(ctx -> start(ctx.getSource().getClient(), StringArgumentType.getString(ctx, "id"), false, reporter(ctx.getSource())))))
                 .then(literal("demo").executes(ctx -> start(ctx.getSource().getClient(), "demo", true, reporter(ctx.getSource()))))
                 .then(literal("stop").executes(ctx -> stop(ctx.getSource().getClient(), reporter(ctx.getSource()))))
-                .then(literal("list").executes(ctx -> list(ctx.getSource())))));
+                .then(literal("mute").then(argument("player", StringArgumentType.word())
+                        .executes(ctx -> setMuted(ctx.getSource(), StringArgumentType.getString(ctx, "player"), true))))
+                .then(literal("unmute").then(argument("player", StringArgumentType.word())
+                        .executes(ctx -> setMuted(ctx.getSource(), StringArgumentType.getString(ctx, "player"), false))))
+                .then(literal("muted").executes(ctx -> listMuted(ctx.getSource())))
+                .then(literal("list").executes(ctx -> list(ctx.getSource())))
+                .then(literal("file").then(argument("path", StringArgumentType.greedyString())
+                        .executes(ctx -> sendFile(ctx.getSource(), StringArgumentType.getString(ctx, "path")))))));
+    }
+
+    private int sendFile(FabricClientCommandSource source, String value) {
+        try {
+            Path file = Path.of(value);
+            OpusFileTransfer.start(source.getClient(), file, tracks);
+            feedback(source, tr("emotecraft_music.file.preparing"));
+            return 1;
+        } catch (Exception e) {
+            LOG.warn("Could not start Emotecraft file transfer", e);
+            return error(source, tr("emotecraft_music.file.failed", e.getMessage()));
+        }
+    }
+
+    private int setMuted(FabricClientCommandSource source, String name, boolean muted) {
+        var client = source.getClient();
+        if (client.level == null) return error(source, tr("emotecraft_music.mute.world_required"));
+        var target = client.level.players().stream()
+                .filter(player -> player.getGameProfile().name().equalsIgnoreCase(name))
+                .findFirst().orElse(null);
+        if (target == null) return error(source, tr("emotecraft_music.mute.player_not_found", name));
+        try {
+            boolean changed = mutedPlayers.set(target.getUUID(), muted);
+            feedback(source, tr(changed
+                    ? (muted ? "emotecraft_music.mute.muted" : "emotecraft_music.mute.unmuted")
+                    : (muted ? "emotecraft_music.mute.already_muted" : "emotecraft_music.mute.not_muted"),
+                    target.getGameProfile().name()));
+            return 1;
+        } catch (IOException e) {
+            LOG.warn("Could not save muted player list", e);
+            return error(source, tr("emotecraft_music.mute.save_failed"));
+        }
+    }
+
+    private int listMuted(FabricClientCommandSource source) {
+        if (mutedPlayers.snapshot().isEmpty()) {
+            feedback(source, tr("emotecraft_music.mute.none"));
+            return 1;
+        }
+        var names = mutedPlayers.snapshot().stream().map(id -> {
+            var player = source.getClient().level == null ? null : source.getClient().level.getPlayerByUUID(id);
+            return player == null ? id.toString() : player.getGameProfile().name();
+        }).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        feedback(source, tr("emotecraft_music.mute.list", String.join(", ", names)));
+        return 1;
     }
 
     private void maybeOfferRuntimeSetup(Minecraft client) {
@@ -423,6 +483,7 @@ public final class MusicMod implements ClientModInitializer {
     void stop(Minecraft client) {
         hud.sstv().dismissFromShortcut();
         SstvTransfer.cancelSend(client, chat(client));
+        OpusFileTransfer.cancel();
         clearContinuation();
         if (loading != null) cancel();
         if (playing(client) != null) stop(client, chat(client));
@@ -654,15 +715,16 @@ public final class MusicMod implements ClientModInitializer {
     }
 
     private boolean restartOwned(ActiveTrack track, long millis, Component failure, BiConsumer<Component, Boolean> report) {
-        // Restart the same prepared animation at an Emotecraft tick offset, moving its audio and
-        // choreography together without downloading, recording history or advancing the queue.
-        starting = track;
+        // A deliberate seek, resume or loop needs a new wire ID so listeners accept the restart.
+        var restarted = new ActiveTrack(track.player(), track.prepared().restart(), track.source(),
+                track.lyricStart(), track.leadIn());
+        starting = restarted;
         try {
-            if (!playLocalAudio(track.player(), track.animation(), millis / 50f)) {
+            if (!playLocalAudio(restarted.player(), restarted.animation(), millis / 50f)) {
                 report.accept(failure, true);
                 return false;
             }
-            owned = track;
+            owned = restarted;
             pausedAt = -1;
             activeSound = null;
             clearContinuation();
@@ -719,6 +781,17 @@ public final class MusicMod implements ClientModInitializer {
         var local = Minecraft.getInstance().player;
         return mod != null && local != null && !local.getUUID().equals(sender)
                 && VoiceEmote.matches(animation) && mod.voice.hideRemote(sender);
+    }
+
+    public static boolean isDuplicateRemoteMusic(UUID sender, Animation animation, boolean forced) {
+        if (forced || !MusicPlayback.matches(animation)) return false;
+        var local = Minecraft.getInstance().player;
+        if (local == null || local.getUUID().equals(sender)) return false;
+        var avatar = io.github.kosmx.emotes.PlatformTools.getAvatarFromUUID(sender);
+        if (avatar == null) return false;
+        var emotes = (IPlayerEntity) avatar;
+        return emotes.isPlayingEmote() && MusicPlayback.isDuplicate(animation,
+                emotes.emotecraft$getEmote().getCurrentAnimationInstance(), forced);
     }
 
     public static boolean isLocalPlaybackEcho(UUID player, Animation animation, boolean forced) {
@@ -909,6 +982,10 @@ public final class MusicMod implements ClientModInitializer {
 
     int stop(Minecraft client, BiConsumer<Component, Boolean> report) {
         var player = client.player;
+        if (OpusFileTransfer.cancel()) {
+            report.accept(tr("emotecraft_music.playback.stopped"), false);
+            return 1;
+        }
         if (cancelLoading(client, report)) return 1;
         if (SstvTransfer.busy()) return SstvTransfer.cancelSend(client, report);
         clearContinuation();

@@ -650,18 +650,13 @@ final class MusicScreen extends StudioWindow {
                     search.searching = false;
                     if (failure == null) {
                         playlistOffset = remoteOffset;
-                        playlistResults = loaded;
-                        search.savedOffset = 0;
-                        if (playlistMode) {
-                            tabOffsets[Tab.NETEASE.ordinal()] = 0;
-                            if (showingPlaylists()) { offset = 0; trackScroll.snap(0); }
-                        }
+                        playlistResults = remoteOffset == 0 ? loaded : playlistResults.append(loaded);
                     } else {
                         search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
                         if (showingPlaylists() && resultCount() > 0 && layout.compactHeight()) report(search.error, true);
                     }
                     if (client.gui.screen() == this && showingPlaylists()) {
-                        listChanged = System.nanoTime();
+                        if (remoteOffset == 0) listChanged = System.nanoTime();
                         filter();
                     }
                 });
@@ -679,7 +674,8 @@ final class MusicScreen extends StudioWindow {
         dismissSuggestions();
         if (showingPlaylists()) {
             playlistResults = new NeteaseMusic.Page(List.of(), false);
-            playlistOffset = offset = 0;
+            playlistOffset = offset = playlistSearch.savedOffset = 0;
+            tabOffsets[Tab.NETEASE.ordinal()] = 0;
             trackScroll.snap(0);
             loadPlaylistPage(term, 0);
             return;
@@ -691,7 +687,7 @@ final class MusicScreen extends StudioWindow {
         offset = tabOffsets[requested.ordinal()] = 0;
         trackScroll.snap(0);
         if (imported) rebuildWidgets(); // Remove the old playlist's play button.
-        loadSongs(0, 0);
+        loadSongs(0);
     }
 
     private String displayedCount() {
@@ -703,12 +699,11 @@ final class MusicScreen extends StudioWindow {
                 && (tab != Tab.SOURCE || !loadingSources && activeSource() != null);
     }
 
-    private void loadSongs(int cursor, int advance) {
+    private void loadSongs(int cursor) {
         var requested = tab;
         var search = onlineSearch();
         var term = search.submitted;
         var source = requested == Tab.SOURCE ? activeSource() : null;
-        int origin = offset;
         long revision = ++search.revision;
         search.searching = true;
         if (search.error != null && status == search.error) { status = null; statusError = false; }
@@ -726,8 +721,6 @@ final class MusicScreen extends StudioWindow {
                         var merged = new SongPage(search.results, cursor).append(loaded);
                         search.results = merged.rows();
                         search.nextCursor = merged.next();
-                        // Do not pull the user back down if they scrolled away during the request.
-                        if (visible && offset == origin) offset += advance;
                     } else {
                         search.error = MusicText.failure(failure, tr("emotecraft_music.studio.search_failed"));
                         if (visible && cursor > 0 && layout.compactHeight()) report(search.error, true);
@@ -809,7 +802,12 @@ final class MusicScreen extends StudioWindow {
             case LINK, QUEUE -> List.of();
             case HISTORY -> music.history().entries().stream().map(PlaybackHistory.Entry::source).toList();
         };
-        if (!tracks.equals(filtered)) trackScroll.snap(Math.clamp(offset, 0, StudioLayout.maxOffset(tracks.size(), trackPageSize)));
+        // Appending search results keeps the current scroll animation and viewport intact.
+        boolean appended = tracks.size() > filtered.size()
+                && tracks.subList(0, filtered.size()).equals(filtered);
+        if (!appended && !tracks.equals(filtered)) {
+            trackScroll.snap(Math.clamp(offset, 0, StudioLayout.maxOffset(tracks.size(), trackPageSize)));
+        }
         filtered = tracks;
         update();
         positionTrackRows();
@@ -818,16 +816,14 @@ final class MusicScreen extends StudioWindow {
     private void page(int direction) { scroll(direction * trackPageSize); }
 
     private void scroll(int tracks) {
-        int direction = Integer.signum(tracks);
         if (tracks > 0 && offset == StudioLayout.maxOffset(resultCount(), trackPageSize) && hasMoreSongs()) {
-            if (!onlineSearch().searching) loadSongs(onlineSearch().nextCursor, tracks);
+            if (!onlineSearch().searching) loadSongs(onlineSearch().nextCursor);
             return;
         }
         if (showingPlaylists() && !playlistSearch.searching) {
             int last = StudioLayout.maxOffset(resultCount(), trackPageSize);
-            if ((direction < 0 && offset == 0 && playlistOffset > 0) ||
-                    (direction > 0 && offset == last && playlistResults.more())) {
-                loadPlaylistPage(playlistSearch.submitted, playlistOffset + direction * NeteaseMusic.PLAYLIST_PAGE_SIZE);
+            if (tracks > 0 && offset == last && playlistResults.more()) {
+                loadPlaylistPage(playlistSearch.submitted, playlistOffset + NeteaseMusic.PLAYLIST_PAGE_SIZE);
                 return;
             }
         }
@@ -842,10 +838,9 @@ final class MusicScreen extends StudioWindow {
         int last = StudioLayout.maxOffset(resultCount(), pageSize);
         offset = Math.clamp(offset, 0, last);
         boolean canStart = !music.busy();
-        boolean remotePrevious = showingPlaylists() && !playlistSearch.searching && playlistOffset > 0;
         boolean remoteNext = showingPlaylists() && !playlistSearch.searching && playlistResults.more();
-        previous.visible = next.visible = last > 0 || remotePrevious || remoteNext || hasMoreSongs();
-        previous.active = offset > 0 || remotePrevious;
+        previous.visible = next.visible = last > 0 || remoteNext || hasMoreSongs();
+        previous.active = offset > 0;
         next.active = offset < last || remoteNext || (hasMoreSongs() && !onlineSearch().searching);
         if (tab == Tab.QUEUE) {
             if (showingLocalPlaylists) playlistsPanel.tick();
@@ -1274,7 +1269,7 @@ final class MusicScreen extends StudioWindow {
             text(g, tr("emotecraft_music.studio.tracks", displayedCount()), bodyX + CONTENT_TEXT_INSET,
                     rowY - 6, MUTED, bodyWidth - CONTENT_TEXT_INSET, StudioNanoVG.SMALL);
         } else if (!layout.compactHeight() && tab != Tab.SOURCE && tab != Tab.LINK && resultCount() > 0 && !rows.isEmpty()) {
-            Component count = showingPlaylists() ? NeteaseAccountScreen.label("item_range", playlistOffset + 1, playlistOffset + resultCount())
+            Component count = showingPlaylists() ? NeteaseAccountScreen.label("item_range", 1, resultCount())
                     : tr("emotecraft_music.studio.tracks", displayedCount());
             text(g, count, bodyX + CONTENT_TEXT_INSET, rowY - 6, MUTED, bodyWidth, StudioNanoVG.SMALL);
         }
@@ -1301,7 +1296,7 @@ final class MusicScreen extends StudioWindow {
         }
         if (resultCount() > 0 && next.visible) {
             Component range = showingPlaylists()
-                    ? NeteaseAccountScreen.label("item_range", playlistOffset + offset + 1, playlistOffset + Math.min(offset + trackPageSize, resultCount()))
+                    ? NeteaseAccountScreen.label("item_range", offset + 1, Math.min(offset + trackPageSize, resultCount()))
                     : tr("emotecraft_music.studio.page_range", offset + 1, Math.min(offset + trackPageSize, resultCount()), displayedCount());
             boolean failed = onlineTab() && onlineSearch().error != null;
             if (failed) range = onlineSearch().error;

@@ -25,7 +25,7 @@ final class MusicActionsScreen extends StudioListPanel {
         super.init();
         span = Math.min(286, span);
         left = (width - span) / 2;
-        int panelHeight = Math.min(track == null ? 205 : 198, height - 12);
+        int panelHeight = Math.min(track == null ? 233 : 198, height - 12);
         top = (height - panelHeight) / 2;
         bottom = top + panelHeight;
         int half = (span - 6) / 2;
@@ -43,8 +43,12 @@ final class MusicActionsScreen extends StudioListPanel {
             var sstv = button(SstvPanel.label("tab"), left + half + 6, actions + 56, span - half - 6,
                     this::showSstv);
             tooltip(sstv, SstvPanel.label("title"));
-            button(VoiceChat.label("settings"), left, actions + 84, span,
+            button(VoiceChat.label("settings"), left, actions + 84, half,
                     () -> show(new VoiceSettingsScreen(this, music)));
+            button(tr("emotecraft_music.mute.title"), left + half + 6, actions + 84, span - half - 6,
+                    () -> show(new MutedPlayersScreen(this, music)));
+            button(FileTransferScreen.label("title"), left, actions + 112, span,
+                    () -> show(new FileTransferScreen(this, music)));
         } else {
             action("append", left, actions, half, () -> add(false));
             action("play_next", left + half + 6, actions, span - half - 6, () -> add(true));

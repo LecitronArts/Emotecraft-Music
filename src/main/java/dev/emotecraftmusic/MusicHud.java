@@ -16,6 +16,7 @@ final class MusicHud {
     private static final Identifier COVER = Identifier.fromNamespaceAndPath("emotecraft_music", "playing_cover");
     private static final int MARGIN = 8, WIDTH = 312, HEIGHT = 116;
     private static final int MAX_HEIGHT = HEIGHT + 2 * SstvHud.ROW_HEIGHT;
+    private static final int FILE_ROW_HEIGHT = 72, MAX_FILE_ROWS = 4;
     private static final int ARTWORK_SIZE = 48, LYRIC_X = 121, LYRIC_WIDTH = 176;
     private static final int PROGRESS_Y = 97, PROGRESS_HEIGHT = 4;
     static final int ARTWORK_TOP = 12;
@@ -30,6 +31,32 @@ final class MusicHud {
     private Card card;
     private StudioBackdrop.Region region;
     private final StudioMotion.Value playbackReveal = new StudioMotion.Value(0);
+    // Keep rows keyed to the transfer itself so phase changes do not restart their motion.
+    private final java.util.Map<String, FileHudRow> fileRows = new java.util.LinkedHashMap<>();
+
+    private static final class FileHudRow {
+        private OpusFileTransfer.Status status;
+        private final StudioMotion.Value visibility = new StudioMotion.Value(0);
+        private float progress;
+        private long progressUpdated;
+        private String progressPhase;
+        private float reveal;
+
+        private float smoothProgress(float target, String phase) {
+            long now = System.nanoTime();
+            if ("preparing".equals(progressPhase) && "sending".equals(phase)) progress = 0;
+            progressPhase = phase;
+            if (StudioMotion.reduced()) {
+                progress = target;
+            } else if (progressUpdated != 0) {
+                float elapsed = Math.clamp((now - progressUpdated) / 1_000_000_000f, 0, .1f);
+                float blend = 1 - (float) Math.exp(-elapsed / .14f);
+                progress = Math.fma(target - progress, blend, progress);
+            }
+            progressUpdated = now;
+            return progress;
+        }
+    }
 
     MusicHud(MusicMod music) { this.music = music; }
 
@@ -182,15 +209,32 @@ final class MusicHud {
         var transfer = sstv.frame();
         voice.frame(music.voice());
         float voiceTop = playbackHeight + transfer.height();
-        float height = voiceTop + voice.height();
+        var statuses = OpusFileTransfer.statuses();
+        var visibleNames = new java.util.HashSet<String>();
+        for (var status : statuses) {
+            visibleNames.add(status.id());
+            fileRows.computeIfAbsent(status.id(), ignored -> new FileHudRow()).status = status;
+        }
+        float fileTop = voiceTop + voice.height();
+        var files = new java.util.ArrayList<FileHudRow>(fileRows.values());
+        float fileHeight = 0;
+        for (var row : files) {
+            row.reveal = row.visibility.approach(visibleNames.contains(row.status.id()) ? 1 : 0,
+                    StudioMotion.OPEN, StudioMotion.CLOSE);
+            fileHeight += FILE_ROW_HEIGHT * row.reveal;
+        }
+        fileRows.entrySet().removeIf(entry -> !visibleNames.contains(entry.getKey()) && entry.getValue().reveal <= 0);
+        files.removeIf(row -> row.reveal <= 0);
+        float height = fileTop + fileHeight;
         if (height < 1) return;
         float preceding = Math.max(fullPlaybackHeight == 0 ? 0 : playback, transfer.reveal());
-        float visibility = Math.max(preceding, voice.reveal());
+        float visibility = files.isEmpty() ? Math.max(preceding, voice.reveal()) : 1f;
 
         // Reserve room for both transfers without changing the text scale as rows animate.
         float maxWidth = Math.min(g.guiWidth() - 2f * MARGIN, g.guiWidth() / 3f);
         float maxHeight = (g.guiHeight() - 2f * MARGIN) * .75f;
-        int cropHeight = (playbackHeight > 0 ? fullPlaybackHeight : 0) + transfer.fullHeight() + voice.fullHeight();
+        int fileReserve = Math.min(MAX_FILE_ROWS, Math.max(statuses.size(), fileRows.size())) * FILE_ROW_HEIGHT;
+        int cropHeight = (playbackHeight > 0 ? fullPlaybackHeight : 0) + transfer.fullHeight() + voice.fullHeight() + fileReserve;
         float fit = Math.min(DEFAULT_SCALE, Math.min(maxWidth / WIDTH, maxHeight / Math.max(MAX_HEIGHT, cropHeight)));
         if (fit <= 0) return;
         float scale = fit * (.96f + .04f * visibility);
@@ -213,11 +257,63 @@ final class MusicHud {
                 }
                 sstv.draw(g, client, font, transfer, playbackHeight, WIDTH);
                 voice.draw(g, font, voiceTop, WIDTH, voiceTop >= 1 ? preceding : 0);
+                float fileY = fileTop;
+                for (var row : files) {
+                    var file = row.status;
+                    int y = Math.round(fileY);
+                    if (y > 0) divider(g, y, row.reveal);
+                    int clipBottom = (int) Math.ceil(fileY + FILE_ROW_HEIGHT * row.reveal);
+                    float alpha = StudioSkin.opacity(row.reveal);
+                    g.enableScissor(0, (int) Math.floor(fileY), WIDTH, clipBottom);
+                    g.pose().pushMatrix().translate(0, fileY - 5 * (1 - row.reveal));
+                    try {
+                        String stateKey = file.phase().equals("received") ? "complete"
+                                : file.phase().equals("failed") ? "failure_status" : file.phase();
+                        String state = FileTransferScreen.label(stateKey).getString();
+                        float progress = row.smoothProgress(file.phase().equals("received") ? 1 : file.progress(), file.phase());
+                        String percentage = SstvPanel.percent(progress).getString();
+                        float percentageWidth = font.width(percentage, 12);
+                        float right = WIDTH - 12;
+                        font.draw(g, font.fit(state, right - 12 - percentageWidth, 14), 12, 19, 0xfff7f9ff, 14);
+                        font.draw(g, percentage, right - percentageWidth, 19, 0xfff7f9ff, 12);
+
+                        String caption;
+                        String sender = transferSender(client, file.id());
+                        if (sender != null) {
+                            caption = FileTransferScreen.label("source_status", sender).getString();
+                            if (file.phase().equals("received")) {
+                                caption += " - " + file.name();
+                            }
+                        } else {
+                            caption = file.name();
+                        }
+                        font.draw(g, font.fit(caption, right - 12, 10), 12, 39, 0xd4dce5f7, 10);
+
+                        int trackWidth = WIDTH - 24;
+                        StudioSkin.draw(g, "hud_progress", 12, 56, trackWidth, 4, .24f);
+                        int filled = Math.round(trackWidth * progress);
+                        if (filled > 0) StudioSkin.draw(g, "hud_progress", 12, 56, filled, 4, .94f);
+                    } finally {
+                        g.pose().popMatrix();
+                        g.disableScissor();
+                        StudioSkin.opacity(alpha);
+                    }
+                    fileY += FILE_ROW_HEIGHT * row.reveal;
+                }
             } finally {
                 font.end();
             }
         } finally {
             g.pose().popMatrix();
+        }
+    }
+
+    private static String transferSender(Minecraft client, String transferId) {
+        try {
+            var info = client.getConnection().getPlayerInfo(java.util.UUID.fromString(transferId));
+            return info == null ? null : info.getProfile().name();
+        } catch (IllegalArgumentException | NullPointerException ignored) {
+            return null;
         }
     }
 

@@ -31,10 +31,12 @@ final class SstvScreen extends StudioListPanel {
         int panelHeight = Math.min(292, bottom - top);
         top = (height - panelHeight) / 2;
         bottom = top + panelHeight;
-        int contentTop = top + 34;
+        int contentTop = top + 64;
         int contentBottom = bottom - 42;
         panel.mount(minecraft, music, this, left, contentTop, span, contentBottom - contentTop,
                 this::addRenderableWidget, this::tooltip);
+        var imageVolume = addRenderableWidget(new SstvVolumeSlider(left, top + 35, span));
+        tooltip(imageVolume, SstvPanel.label("volume_hint"));
         int modeWidth = Math.min(96, Math.max(1, (span - 2 * GAP) * 3 / 10));
         int robotX = left + span - modeWidth;
         digitalMode = modeButton(robotX - GAP - modeWidth, modeWidth, "digital_mode", "digital_hint",

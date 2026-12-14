@@ -75,6 +75,7 @@ public final class SstvSmoke {
     public static void main(String[] args) throws Exception {
         validateSendClock();
         checkHudHold();
+        checkConcurrentReceptions();
         checkHistory();
         checkDigital(args);
         checkDigitalPhoto(args);
@@ -124,11 +125,19 @@ public final class SstvSmoke {
                 var tracks = new MusicTracks(wave.getParent());
                 var preview = SstvTransfer.effect(tracks.external(opus, 40));
                 checkScanProgress(preview.startSample());
-                var animation = MusicTracks.externalReplay(MusicTracks.sound(preview.audio().animation()));
+                var animation = MusicTracks.imageReplay(MusicTracks.sound(preview.audio().animation()));
+                require(SstvEmote.matches(animation), "Outgoing image is identifiable before audio playback");
+                require(!VoiceEmote.matches(animation), "Image namespace does not match voice");
+                require(!SstvEmote.matches(MusicTracks.externalReplay(MusicTracks.sound(animation))),
+                        "Ordinary audio keeps its normal playback volume");
+                require(!animation.uuid().equals(MusicTracks.imageReplay(MusicTracks.sound(animation)).uuid()),
+                        "Repeated images retain independent emote IDs");
                 var uplink = new EmotePacket.Builder().configureToStreamEmote(animation).build();
                 var server = MusicSmoke.roundTrip(uplink, PacketBound.SERVER);
                 var downlink = new EmotePacket.Builder().configureToStreamEmote(server.data.emoteData, UUID.randomUUID()).build();
                 var listener = MusicSmoke.roundTrip(downlink, PacketBound.CLIENT);
+                require(SstvEmote.matches(listener.data.emoteData),
+                        "Image identity survives server and client packet round trips");
                 OpusSound sound = MusicTracks.sound(listener.data.emoteData);
                 var detected = SstvTransfer.detectImage(PreparedMusic.awaitDecoded(sound::decoded).samples());
                 require(detected != null && detected.robot() != null && detected.digital() == null,
@@ -390,6 +399,45 @@ public final class SstvSmoke {
         long end = start + (long) height * SstvRobot36.LINE;
         require(SstvTransfer.playedLines(end - 1, start, 0, height) == height - 2, "Last pair waits for its last sample");
         require(SstvTransfer.playedLines(end + pair, start, 0, height) == height, "Image cannot exceed its height");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void checkConcurrentReceptions() throws Exception {
+        var field = SstvTransfer.class.getDeclaredField("received");
+        field.setAccessible(true);
+        var received = (java.util.Map<UUID, SstvTransfer.Reception>) field.get(null);
+        var original = new java.util.LinkedHashMap<>(received);
+        received.clear();
+        try {
+            var first = new SstvTransfer.Reception(901, "Alice", new int[0], 10, false, false);
+            var second = new SstvTransfer.Reception(902, "Bob", new int[0], SstvTransfer.HEIGHT, true, false);
+            received.put(UUID.randomUUID(), first);
+            received.put(UUID.randomUUID(), second);
+            var snapshot = SstvTransfer.snapshot();
+            require(snapshot.receptions().size() == 2 && snapshot.receive().id() == second.id(),
+                    "Concurrent senders retain independent snapshots with the latest first");
+            SstvTransfer.clearReceived(first.id());
+            require(SstvTransfer.snapshot().receptions().size() == 2,
+                    "Clearing a live reception must preserve its decoder state");
+            SstvTransfer.clearReceived(second.id());
+            require(SstvTransfer.snapshot().receive().id() == first.id(),
+                    "Clearing one source preserves the other reception");
+            require(snapshot.receptions().size() == 2,
+                    "Published reception lists remain stable after clearing a source");
+            var rows = java.util.List.of(new SstvHud.ReceptionFrame(first, 1), new SstvHud.ReceptionFrame(second, 1));
+            var frame = new SstvHud.Frame(null, rows, 0, 2);
+            require(frame.height() == 2 * SstvHud.ROW_HEIGHT + 22 && frame.fullHeight() == frame.height(),
+                    "HUD reserves independent rows and overflow summary space");
+            var active = new SstvHud.Hold();
+            var complete = new SstvHud.Hold();
+            active.update(first.id(), false, 1);
+            complete.update(second.id(), true, 1);
+            require(active.showing(9_000_000_001L) && !complete.showing(9_000_000_001L),
+                    "One source finishing must not expire another active HUD row");
+        } finally {
+            received.clear();
+            received.putAll(original);
+        }
     }
 
     private static void checkHudHold() {

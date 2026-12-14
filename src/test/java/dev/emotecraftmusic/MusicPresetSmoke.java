@@ -42,6 +42,11 @@ final class MusicPresetSmoke {
                 var listener = roundTrip(new EmotePacket.Builder().configureToStreamEmote(server.data.emoteData, UUID.randomUUID()).build(), PacketBound.CLIENT);
                 var result = listener.data.emoteData;
                 check(result.uuid().equals(combined.uuid()), "wire UUID");
+                check(MusicPlayback.isDuplicate(result, combined, false), "choreography repeats retain playback identity");
+                var restarted = MusicPlayback.restart(combined);
+                check(!MusicPlayback.isDuplicate(restarted, combined, false), "choreography seek starts a new playback");
+                check(restarted.boneAnimations() == combined.boneAnimations() && restarted.keyFrames() == combined.keyFrames()
+                        && restarted.length() == combined.length(), "choreography restart retains action timing");
                 check(result.boneAnimations().get("head").rotationKeyFrames().getLastXAxisKeyframeTime()
                         == action.boneAnimations().get("head").rotationKeyFrames().getLastXAxisKeyframeTime() + Math.max(offset, 0), "wire action offset");
                 if (offset > 0) {

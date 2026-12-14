@@ -15,7 +15,12 @@ abstract class ClientEmoteReceiveMixin {
     @Inject(method = "receivePlayPacket", at = @At("HEAD"), cancellable = true)
     private static void emusic$ignoreLocalEcho(Animation animation, UUID player, float tick, boolean forced,
                                                 CallbackInfo callback) {
-        if (MusicMod.isLocalPlaybackEcho(player, animation, forced) || MusicMod.hideRemoteVoice(player, animation)) {
+        if (dev.emotecraftmusic.OpusFileTransfer.receive(animation, player)) {
+            callback.cancel();
+            return;
+        }
+        if (MusicMod.isLocalPlaybackEcho(player, animation, forced) || MusicMod.hideRemoteVoice(player, animation)
+                || MusicMod.isDuplicateRemoteMusic(player, animation, forced)) {
             callback.cancel();
         }
     }

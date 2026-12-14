@@ -4,7 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
-/** Displays the current transfer in the HUD. */
+/** Displays independent image transfers in the HUD. */
 final class SstvHud {
     private static final long HOLD = 8_000_000_000L, STOP_HOLD = 3_000_000_000L;
     private static final long ENTER = 260_000_000L, EXIT = 180_000_000L;
@@ -12,32 +12,43 @@ final class SstvHud {
     static final int ROW_HEIGHT = INSET + IMAGE_HEIGHT + INSET;
     private static final int PRIMARY = 0xfff7f9ff, SECONDARY = 0xd4dce5f7;
     private final StudioMotion.Value sendReveal = new StudioMotion.Value(0);
-    private final StudioMotion.Value receiveReveal = new StudioMotion.Value(0);
     private final StudioMotion.Value sendProgress = new StudioMotion.Value(0);
-    private final StudioMotion.Value receiveProgress = new StudioMotion.Value(0);
-    private final SstvImage image = new SstvImage("sstv_received", 24);
     private final SstvImage sendImage = new SstvImage("sstv_sending", 24);
     private final Hold sendHold = new Hold();
-    private final Hold receiveHold = new Hold();
-    private long textureId, sendTextureId;
-    private int[] receivedPixels, sentPixels;
-    private int textureLines = -1, sendTextureLines = -1;
+    private final java.util.Map<Long, ReceiveRow> rows = new java.util.LinkedHashMap<>();
+    private long sendTextureId;
+    private int[] sentPixels;
+    private int sendTextureLines = -1;
+
+    private static final class ReceiveRow {
+        final SstvImage image;
+        final Hold hold = new Hold();
+        final StudioMotion.Value reveal = new StudioMotion.Value(0);
+        final StudioMotion.Value progress = new StudioMotion.Value(0);
+        int[] pixels;
+        int lines = -1;
+
+        ReceiveRow(long id) { image = new SstvImage("sstv_received_" + id, 24); }
+    }
 
     void tick(Minecraft client) {
+        if (client.player == null) { release(client); return; }
         var snapshot = SstvTransfer.snapshot();
-        var receive = client.player == null ? null : snapshot.receive();
-        var send = client.player == null ? null : snapshot.send();
         long now = System.nanoTime();
-        updateHolds(send, receive, now);
-        if (receive == null) {
-            image.release(client);
-            textureLines = -1;
-            receivedPixels = null;
-            receiveReveal.snap(0);
-        }
-        if (send == null) sendReveal.snap(0);
-        // Advance exits while the HUD is hidden as well, so textures outlive the animation.
-        if (send == null || (!sendHold.showing(now) && sendReveal.approach(0, ENTER, EXIT) == 0)) {
+        updateHolds(snapshot, now);
+        var ids = snapshot.receptions().stream().map(SstvTransfer.Reception::id).collect(java.util.stream.Collectors.toSet());
+        rows.entrySet().removeIf(entry -> {
+            var row = entry.getValue();
+            if (!ids.contains(entry.getKey()) || (!row.hold.showing(now) && row.reveal.approach(0, ENTER, EXIT) == 0)) {
+                row.image.release(client);
+                row.pixels = null;
+                row.lines = -1;
+                return !ids.contains(entry.getKey());
+            }
+            return false;
+        });
+        if (snapshot.send() == null) sendReveal.snap(0);
+        if (snapshot.send() == null || (!sendHold.showing(now) && sendReveal.approach(0, ENTER, EXIT) == 0)) {
             sendImage.release(client);
             sendTextureId = 0;
             sendTextureLines = -1;
@@ -46,17 +57,17 @@ final class SstvHud {
     }
 
     void dismissFromShortcut() {
-        var snapshot = SstvTransfer.snapshot();
         long now = System.nanoTime();
-        updateHolds(snapshot.send(), snapshot.receive(), now);
+        updateHolds(SstvTransfer.snapshot(), now);
         sendHold.shorten(now);
-        receiveHold.shorten(now);
+        rows.values().forEach(row -> row.hold.shorten(now));
     }
 
-    private void updateHolds(SstvTransfer.Transmission send, SstvTransfer.Reception receive, long now) {
+    private void updateHolds(SstvTransfer.Snapshot snapshot, long now) {
+        var send = snapshot.send();
         if (sendHold.update(send == null ? 0 : send.id(), send != null && !send.active(), now)) sendProgress.snap(0);
-        if (receiveHold.update(receive == null ? 0 : receive.id(), receive != null && SstvPanel.terminal(receive), now)) {
-            receiveProgress.snap(0);
+        for (var receive : snapshot.receptions()) {
+            rows.computeIfAbsent(receive.id(), ReceiveRow::new).hold.update(receive.id(), SstvPanel.terminal(receive), now);
         }
     }
 
@@ -88,54 +99,62 @@ final class SstvHud {
         }
     }
 
-    private void refreshReceiveTexture(Minecraft client, SstvTransfer.Reception reception) {
+    private void refreshReceiveTexture(Minecraft client, SstvTransfer.Reception reception, ReceiveRow row) {
         int lines = Math.clamp(reception.lines(), 0, reception.height());
-        if (textureId != reception.id() || receivedPixels != reception.argb() || textureLines < 0 || lines < textureLines) {
-            image.upload(client, reception.argb(), 0, lines, true, reception.width(), reception.height());
-            receivedPixels = reception.argb();
-            textureId = reception.id();
-            textureLines = lines;
-        } else if (lines > textureLines) {
-            image.upload(client, reception.argb(), textureLines, lines, false, reception.width(), reception.height());
-            textureLines = lines;
+        if (row.pixels != reception.argb() || row.lines < 0 || lines < row.lines) {
+            row.image.upload(client, reception.argb(), 0, lines, true, reception.width(), reception.height());
+        } else if (lines > row.lines) {
+            row.image.upload(client, reception.argb(), row.lines, lines, false, reception.width(), reception.height());
         }
+        row.pixels = reception.argb();
+        row.lines = lines;
     }
 
     void release(Minecraft client) {
-        image.release(client);
+        rows.values().forEach(row -> row.image.release(client));
+        rows.clear();
         sendImage.release(client);
         sendTextureId = 0;
-        textureId = 0;
-        textureLines = sendTextureLines = -1;
-        receivedPixels = sentPixels = null;
+        sendTextureLines = -1;
+        sentPixels = null;
         sendHold.update(0, false, 0);
-        receiveHold.update(0, false, 0);
         sendReveal.snap(0);
-        receiveReveal.snap(0);
     }
 
     Frame frame() {
         var snapshot = SstvTransfer.snapshot();
         long now = System.nanoTime();
-        var send = snapshot.send();
-        var receive = snapshot.receive();
-        updateHolds(send, receive, now);
-        boolean showSend = sendHold.showing(now);
-        boolean showReceive = receiveHold.showing(now);
-        if (send == null) sendReveal.snap(0);
-        if (receive == null) receiveReveal.snap(0);
-        return new Frame(send, receive, sendReveal.approach(showSend ? 1 : 0, ENTER, EXIT),
-                receiveReveal.approach(showReceive ? 1 : 0, ENTER, EXIT));
+        updateHolds(snapshot, now);
+        var visible = new java.util.ArrayList<ReceptionFrame>();
+        for (var reception : snapshot.receptions()) {
+            var row = rows.get(reception.id());
+            float reveal = row.reveal.approach(row.hold.showing(now) ? 1 : 0, ENTER, EXIT);
+            if (reveal > 0) visible.add(new ReceptionFrame(reception, reveal));
+        }
+        visible.sort(java.util.Comparator.comparing(row -> SstvPanel.terminal(row.receive())));
+        int hidden = Math.max(0, visible.size() - 3);
+        if (hidden > 0) visible.subList(3, visible.size()).clear();
+        if (snapshot.send() == null) sendReveal.snap(0);
+        return new Frame(snapshot.send(), java.util.List.copyOf(visible),
+                sendReveal.approach(sendHold.showing(now) ? 1 : 0, ENTER, EXIT), hidden);
     }
 
-    record Frame(SstvTransfer.Transmission send, SstvTransfer.Reception receive, float sendReveal, float receiveReveal) {
-        float height() { return ROW_HEIGHT * (sendReveal + receiveReveal); }
+    record ReceptionFrame(SstvTransfer.Reception receive, float reveal) {}
 
-        float reveal() { return Math.max(sendReveal, receiveReveal); }
-
-        int fullHeight() {
-            return (sendReveal > 0 ? ROW_HEIGHT : 0) + (receiveReveal > 0 ? ROW_HEIGHT : 0);
+    record Frame(SstvTransfer.Transmission send, java.util.List<ReceptionFrame> receptions, float sendReveal, int hidden) {
+        float height() {
+            float height = ROW_HEIGHT * sendReveal;
+            for (var receive : receptions) height += ROW_HEIGHT * receive.reveal();
+            return height + (hidden > 0 ? 22 * reveal() : 0);
         }
+
+        float reveal() {
+            float reveal = sendReveal;
+            for (var receive : receptions) reveal = Math.max(reveal, receive.reveal());
+            return reveal;
+        }
+
+        int fullHeight() { return ROW_HEIGHT * ((sendReveal > 0 ? 1 : 0) + receptions.size()) + (hidden > 0 ? 22 : 0); }
     }
 
     void draw(GuiGraphicsExtractor g, Minecraft client, StudioNanoVG font, Frame frame,
@@ -156,15 +175,23 @@ final class SstvHud {
                     SstvPanel.sendStatus(send), send.name(), sendImage);
             top += ROW_HEIGHT * frame.sendReveal();
         }
-        if (frame.receiveReveal() > 0) {
-            if (frame.sendReveal() > 0) MusicHud.divider(g, top, Math.min(frame.sendReveal(), frame.receiveReveal()));
-            var receive = frame.receive();
-            refreshReceiveTexture(client, receive);
+        float previousReveal = frame.sendReveal();
+        for (var reception : frame.receptions()) {
+            var receive = reception.receive();
+            var row = rows.get(receive.id());
+            if (previousReveal > 0) MusicHud.divider(g, top, Math.min(previousReveal, reception.reveal()));
+            refreshReceiveTexture(client, receive, row);
             var status = receive.interrupted() ? SstvPanel.label("interrupted")
                     : receive.complete() ? SstvPanel.label("received")
                     : SstvPanel.label(receive.digital() ? "digital_receiving" : "receiving");
-            drawRow(g, font, top, width, frame.receiveReveal(), SstvPanel.progress(receive), receiveProgress,
-                    status, receive.local() ? SstvPanel.label("local_rx").getString() : receive.sender(), image);
+            drawRow(g, font, top, width, reception.reveal(), SstvPanel.progress(receive), row.progress,
+                    status, receive.local() ? SstvPanel.label("local_rx").getString() : receive.sender(), row.image);
+            top += ROW_HEIGHT * reception.reveal();
+            previousReveal = reception.reveal();
+        }
+        if (frame.hidden() > 0) {
+            font.draw(g, font.fit(SstvPanel.label("more_sources", frame.hidden()).getString(), width - 2 * INSET, 10),
+                    INSET, top + 11, SECONDARY, 10);
         }
     }
 

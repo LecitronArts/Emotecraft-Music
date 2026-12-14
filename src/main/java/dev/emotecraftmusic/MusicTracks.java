@@ -102,6 +102,14 @@ final class MusicTracks {
         return checkedAnimation("external_audio", sound);
     }
 
+    static Animation fileTransferReplay(OpusSound sound, UUID uuid) throws IOException {
+        return checkedAnimation("file_transfer", sound, uuid);
+    }
+
+    static Animation imageReplay(OpusSound sound) throws IOException {
+        return checkedAnimation("sstv_image", sound, SstvEmote.newId());
+    }
+
     static Animation voice(Path opus) throws IOException {
         try (InputStream input = Files.newInputStream(opus)) {
             return checkedAnimation("voice_chat", readSound(input), VoiceEmote.newId());
@@ -109,7 +117,7 @@ final class MusicTracks {
     }
 
     private static Animation checkedAnimation(String id, OpusSound sound) throws IOException {
-        return checkedAnimation(id, sound, UUID.randomUUID());
+        return checkedAnimation(id, sound, MusicPlayback.newId());
     }
 
     private static Animation checkedAnimation(String id, OpusSound sound, UUID uuid) throws IOException {
@@ -123,13 +131,18 @@ final class MusicTracks {
         PacketBudgetExceeded() { super("emotecraft_music.error.packet_size"); }
     }
 
-    private static void verifyPacketBudget(EmotePacket packet, PacketBound target) throws IOException {
+    static int streamPacketBytes(Animation animation) throws IOException {
+        return verifyPacketBudget(new EmotePacket.Builder().configureToStreamEmote(animation).build(), PacketBound.SERVER);
+    }
+
+    private static int verifyPacketBudget(EmotePacket packet, PacketBound target) throws IOException {
         var buffer = Unpooled.buffer();
         try {
             packet.write(buffer, target);
             if (!packet.data.skippedPackets.isEmpty() || buffer.readableBytes() > CommonData.MAX_PACKET_SIZE) {
                 throw new PacketBudgetExceeded();
             }
+            return buffer.readableBytes();
         } finally {
             buffer.release();
         }
@@ -138,7 +151,7 @@ final class MusicTracks {
     Animation demo() throws IOException {
         try (InputStream input = MusicTracks.class.getResourceAsStream("/assets/emotecraft_music/demo.opus")) {
             if (input == null) throw new MusicText.Failure("emotecraft_music.error.demo_missing");
-            return create("demo", readSound(input), UUID.randomUUID());
+            return create("demo", readSound(input), MusicPlayback.newId());
         }
     }
 

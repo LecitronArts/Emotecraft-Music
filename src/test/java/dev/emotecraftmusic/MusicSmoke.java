@@ -23,11 +23,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Tests the demo and the pinned upstream Emotecraft packet codecs without launching Minecraft. */
 public final class MusicSmoke {
+    private static void verifySearchAppend() {
+        var playlists = java.util.stream.IntStream.range(0, 60)
+                .mapToObj(i -> new NeteaseMusic.Playlist(Integer.toString(i), "Playlist " + i, 1, ""))
+                .toList();
+        var first = new NeteaseMusic.Page(playlists.subList(0, 30), true);
+        var appended = first.append(new NeteaseMusic.Page(playlists.subList(25, 60), true));
+        require(appended.rows().equals(playlists) && appended.more(),
+                "Playlist search appends in order and removes overlapping results");
+        require(!appended.append(first).more(), "Repeated playlist pages stop loading");
+        require(!appended.append(new NeteaseMusic.Page(List.of(), false)).more(),
+                "Empty playlist page preserves results and ends pagination");
+        var songs = playlists.stream().map(row -> TrackSource.library(row.id())).toList();
+        var songPage = new SongPage(songs.subList(0, 30), 30)
+                .append(new SongPage(songs.subList(25, 60), 60));
+        require(songPage.rows().equals(songs), "Song search preserves appended result order");
+        for (int visible = 1; visible <= 15; visible++) {
+            for (int offset = 0; offset <= 30 - visible; offset++) {
+                require(Math.clamp(offset, 0, StudioLayout.maxOffset(appended.rows().size(), visible)) == offset,
+                        "Playlist append preserves every existing viewport including a mid-request scroll");
+                require(Math.clamp(offset, 0, StudioLayout.maxOffset(songPage.rows().size(), visible)) == offset,
+                        "Song append preserves every existing viewport including a mid-request scroll");
+            }
+        }
+        System.out.println("PASS: search append order, overlap, repeated pages and retained viewport bounds");
+    }
+
     public static void main(String[] args) throws Exception {
         verifyDisplaySpacing();
         verifyTrackLabels();
         verifyStudioLayout();
         verifyPanelNavigation();
+        verifySearchAppend();
         verifyStudioCaps();
         verifyLyricTimeline();
         verifyPlatformLyrics();
@@ -61,6 +88,7 @@ public final class MusicSmoke {
             require(atStart == prepared.pcm(), "startup reuses the retained PCM without decoding again");
             require(atStart.samples().length == audio.playable(), "all playable samples are ready at startup");
             verifyDecodeBackpressure(atStart);
+            verifyRemotePlaybackRepeats(prepared);
             reject(tracks, "../custom");
             reject(tracks, "missing");
             reject(tracks, "bad");
@@ -126,6 +154,50 @@ public final class MusicSmoke {
         require(PreparedMusic.decode(received).pcm().samples().length >= 480_000, "relayed clip decodes");
         require(Math.abs(VoiceEmote.progress(received, 5) - .5f) < .005f, "voice HUD playback clock");
         System.out.println("PASS: 10-second FFmpeg voice encode, decode, and Emotecraft packet round trip");
+    }
+
+    private static void verifyRemotePlaybackRepeats(PreparedMusic prepared) throws Exception {
+        var original = prepared.animation();
+        var originalId = original.uuid();
+        require(MusicPlayback.matches(original), "ordinary music carries a playback marker");
+        var sender = UUID.randomUUID();
+        var server = roundTrip(new EmotePacket.Builder().configureToStreamEmote(original).build(), PacketBound.SERVER);
+        for (int repeat = 0; repeat < 100; repeat++) {
+            var packet = new EmotePacket.Builder().configureToStreamEmote(server.data.emoteData, sender).build();
+            packet.data.tick = repeat / 10f;
+            var received = roundTrip(packet, PacketBound.CLIENT).data;
+            require(received.player.equals(sender), "relay preserves the player used to select the active animation");
+            require(MusicPlayback.isDuplicate(received.emoteData, original, received.isForced),
+                    "repeated tracking/relay packets at different offsets keep the current playback");
+            require(!MusicPlayback.isDuplicate(received.emoteData, null, false),
+                    "a stopped or newly tracked player can start the same playback");
+            require(!MusicPlayback.isDuplicate(received.emoteData, original, true),
+                    "forced playback can restart the current animation");
+        }
+        var current = prepared;
+        for (String operation : List.of("seek", "resume", "loop")) {
+            var restarted = current.restart();
+            require(!restarted.animation().uuid().equals(current.animation().uuid()), operation + " gets a new playback ID");
+            require(restarted.pcm() == prepared.pcm(), operation + " retains decoded PCM");
+            require(restarted.animation().data().getRaw(SongPacket.OPUS_KEY)
+                    == original.data().getRaw(SongPacket.OPUS_KEY), operation + " reuses the Opus sound");
+            require(original.uuid().equals(originalId), "restart preserves the original animation ID");
+            var upload = roundTrip(new EmotePacket.Builder().configureToStreamEmote(restarted.animation()).build(), PacketBound.SERVER);
+            var received = roundTrip(new EmotePacket.Builder().configureToStreamEmote(upload.data.emoteData, sender).build(),
+                    PacketBound.CLIENT).data.emoteData;
+            require(MusicPlayback.matches(received), operation + " marker survives both packet directions");
+            require(!MusicPlayback.isDuplicate(received, current.animation(), false), operation + " reaches the listener");
+            require(MusicPlayback.isDuplicate(received, restarted.animation(), false), operation + " repeat is ignored");
+            current = restarted;
+        }
+        var metadata = original.data().copy();
+        for (UUID id : List.of(UUID.randomUUID(), VoiceEmote.newId(), SstvEmote.newId())) {
+            metadata.put(com.zigythebird.playeranimcore.animation.ExtraAnimationData.UUID_KEY, id);
+            var other = new Animation(metadata.copy(), original.length(), original.loopType(), original.boneAnimations(),
+                    original.keyFrames(), original.bones(), original.parents());
+            require(!MusicPlayback.isDuplicate(other, other, false), "other audio protocols keep their replay behavior");
+        }
+        System.out.println("PASS: repeated remote music packets, playback restart IDs, forced starts and retained PCM");
     }
 
     private static void verifyLocalPlaybackEcho(Animation serverAnimation, UUID played, UUID otherAnimation) {
